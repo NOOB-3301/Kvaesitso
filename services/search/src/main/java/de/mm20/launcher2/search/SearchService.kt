@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
@@ -43,6 +45,7 @@ internal class SearchServiceImpl(
     private val contactRepository: SearchableRepository<Contact>,
     private val fileRepository: SearchableRepository<File>,
     private val articleRepository: SearchableRepository<Article>,
+    private val spotifyRepository: SearchableRepository<Article>?,
     private val locationRepository: SearchableRepository<Location>,
     private val unitConverterRepository: UnitConverterRepository,
     private val calculatorRepository: CalculatorRepository,
@@ -217,14 +220,23 @@ internal class SearchServiceImpl(
                         }
                 }
             }
-            if (filters.articles) {
+            // Spotify is opted into by logging in, so it ignores the "Online results" toggle; its results land in `wikipedia`.
+            if (filters.articles || spotifyRepository != null) {
                 launch {
-                    delay(750)
-                    articleRepository.search(query, filters.allowNetwork)
-                        .combine(customAttrResults) { articles, customAttrs ->
-                            if (customAttrs.wikipedia != null) articles + customAttrs.wikipedia
-                            else articles
-                        }
+                    val spotify = spotifyRepository
+                        ?.search(query, true)
+                        ?.onStart { emit(emptyList()) }
+                        ?: flowOf(emptyList())
+                    val wiki = if (filters.articles) flow {
+                        emit(emptyList())
+                        delay(750)
+                        emitAll(articleRepository.search(query, filters.allowNetwork))
+                    } else flowOf(emptyList())
+                    combine(spotify, wiki, customAttrResults) { sp, articles, customAttrs ->
+                        val all = sp + articles
+                        if (filters.articles && customAttrs.wikipedia != null) all + customAttrs.wikipedia
+                        else all
+                    }
                         .withCustomLabels(customAttributesRepository)
                         .collectLatest { r ->
                             results.update {

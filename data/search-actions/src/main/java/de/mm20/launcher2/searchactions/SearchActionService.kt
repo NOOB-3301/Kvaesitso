@@ -14,6 +14,7 @@ import coil.size.Scale
 import de.mm20.launcher2.crashreporter.CrashReporter
 import de.mm20.launcher2.ktx.isAtLeastApiLevel
 import de.mm20.launcher2.searchactions.actions.SearchAction
+import de.mm20.launcher2.searchactions.actions.SettingsAction
 import de.mm20.launcher2.searchactions.actions.SearchActionIcon
 import de.mm20.launcher2.searchactions.builders.SearchActionBuilder
 import de.mm20.launcher2.searchactions.builders.CustomWebsearchActionBuilder
@@ -81,6 +82,9 @@ internal class SearchActionServiceImpl(
                     results += privateSpaceAction
                 }
             }
+
+            // Settings results are automatic, independent of the configured builders
+            results += SettingsIndex.match(query).map { e -> SettingsAction(e) }
 
             for (builder in it) {
                 val result = builder.build(context, classificationResult)

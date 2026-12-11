@@ -304,7 +304,11 @@ fun ContactItem(
                                 },
                                 onContact = {
                                     viewModel.reportUsage(contact)
-                                    context.tryStartActivity(
+                                    if (de.mm20.launcher2.contacts.WhatsAppContacts.kindOf(it.mimeType) != null) {
+                                        de.mm20.launcher2.contacts.WhatsAppContacts.launch(
+                                            context, it, contact.phoneNumbers.firstOrNull()?.number
+                                        )
+                                    } else context.tryStartActivity(
                                         Intent(Intent.ACTION_VIEW).apply {
                                             setPackage(packageName)
                                             setDataAndType(

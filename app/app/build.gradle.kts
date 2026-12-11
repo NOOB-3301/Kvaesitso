@@ -156,6 +156,7 @@ dependencies {
     implementation(project(":data:websites"))
     implementation(project(":data:widgets"))
     implementation(project(":data:wikipedia"))
+    implementation(project(":data:spotify"))
     implementation(project(":data:database"))
     implementation(project(":data:search-actions"))
     implementation(project(":services:global-actions"))

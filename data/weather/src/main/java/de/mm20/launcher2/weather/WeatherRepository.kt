@@ -24,6 +24,7 @@ import de.mm20.launcher2.preferences.weather.WeatherSettingsData
 import de.mm20.launcher2.weather.breezy.BreezyWeatherProvider
 import de.mm20.launcher2.weather.brightsky.BrightSkyProvider
 import de.mm20.launcher2.weather.metno.MetNoProvider
+import de.mm20.launcher2.weather.openmeteo.OpenMeteoProvider
 import de.mm20.launcher2.weather.openweathermap.OpenWeatherMapProvider
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -63,11 +64,13 @@ internal class WeatherRepositoryImpl(
 
     override fun getForecasts(limit: Int?): Flow<List<Forecast>> {
         return database.weatherDao().getForecasts(limit ?: 99999)
+            .onStart { refreshIfStale() }
             .map { it.map { Forecast(it) } }
     }
 
     override fun getDailyForecasts(): Flow<List<DailyForecast>> {
         return database.weatherDao().getForecasts()
+            .onStart { refreshIfStale() }
             .map { it.map { Forecast(it) } }
             .map {
                 groupForecastsPerDay(it)
@@ -156,6 +159,19 @@ internal class WeatherRepositoryImpl(
     }
 
 
+    // Periodic WorkManager jobs are unreliable on aggressive OEM ROMs (vivo/OriginOS), so also
+    // refresh when the data is observed and older than an hour. KEEP: no restart while one is queued.
+    private suspend fun refreshIfStale() {
+        val last = settings.lastUpdate.first()
+        val now = System.currentTimeMillis()
+        if (last <= now && now - last < 60 * 60 * 1000L) return
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "weather_update_lazy",
+            ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<WeatherUpdateWorker>().addTag("weather").build()
+        )
+    }
+
     private fun requestUpdate() {
         val weatherRequest = OneTimeWorkRequestBuilder<WeatherUpdateWorker>()
             .addTag("weather")
@@ -187,6 +203,12 @@ internal class WeatherRepositoryImpl(
 
     override fun getProviders(): Flow<List<WeatherProviderInfo>> {
         val providers = mutableListOf<WeatherProviderInfo>()
+        providers.add(
+            WeatherProviderInfo(
+                OpenMeteoProvider.Id,
+                context.getString(R.string.provider_openmeteo)
+            )
+        )
         providers.add(
             WeatherProviderInfo(
                 BrightSkyProvider.Id,

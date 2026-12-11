@@ -56,4 +56,6 @@ dependencies {
     implementation(project(":core:preferences"))
     implementation(project(":core:crashreporter"))
 
+    testImplementation(libs.junit)
+
 }

@@ -163,7 +163,7 @@ data class LauncherSettingsData internal constructor(
 
     val stateTagsMultiline: Boolean = false,
 
-    val weatherProvider: String = "metno",
+    val weatherProvider: String = "openmeteo",
     val weatherAutoLocation: Boolean = true,
     val weatherLocation: LatLon? = null,
     val weatherLocationName: String? = null,

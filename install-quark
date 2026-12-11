@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Build Quark (release, signed with the local debug key) and install it on a USB-connected Android phone.
+# Usage: ./install-quark            (optional: SPOTIFY_CLIENT_ID=xxxx ./install-quark)
+set -euo pipefail
+cd "$(dirname "$0")"
+
+PKG=dev.arka.quark
+ACTIVITY=de.mm20.launcher2.ui.launcher.LauncherActivity
+APK=app/app/build/outputs/apk/default/release/app-default-release.apk
+
+export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}"
+export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+
+say() { printf '\033[1;36m==> %s\033[0m\n' "$*"; }
+die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+
+command -v adb >/dev/null || die "adb not found (expected in $ANDROID_HOME/platform-tools)"
+[ -x "$JAVA_HOME/bin/java" ] || die "JDK 17 not found at $JAVA_HOME (brew install openjdk@17)"
+
+# 1. Find the phone: first USB device that is not an emulator.
+say "Looking for a USB-connected phone"
+adb start-server >/dev/null
+if adb devices | grep -v '^emulator-' | grep -q 'unauthorized'; then
+  die "Phone is unauthorized: unlock it and accept the 'Allow USB debugging' prompt, then rerun."
+fi
+SERIAL=$(adb devices | awk 'NR>1 && $2=="device" && $1 !~ /^emulator-/ {print $1; exit}')
+[ -n "$SERIAL" ] || die "No phone found. Connect via USB, enable Developer options > USB debugging, then rerun."
+export ANDROID_SERIAL="$SERIAL"
+say "Using $(adb shell getprop ro.product.model | tr -d '\r') ($SERIAL), Android $(adb shell getprop ro.build.version.release | tr -d '\r')"
+
+# 2. Make sure the Gradle distribution is available. Java on this Mac cannot reach GitHub's
+#    release-asset host, so if the wrapper download fails we fetch the zip with curl instead.
+DIST_URL=$(sed -n 's/^distributionUrl=//p' gradle/wrapper/gradle-wrapper.properties | sed 's/\\:/:/g')
+DIST_NAME=$(basename "$DIST_URL" .zip)
+if ! ls -d "$HOME/.gradle/wrapper/dists/$DIST_NAME"/*/"${DIST_NAME%-bin}" >/dev/null 2>&1 \
+   && ! ls "$HOME/.gradle/wrapper/dists/$DIST_NAME"/*/"$DIST_NAME.zip" >/dev/null 2>&1; then
+  say "Fetching Gradle distribution"
+  ./gradlew --version >/dev/null 2>&1 || true   # creates the hashed cache dir
+  DIR=$(ls -d "$HOME/.gradle/wrapper/dists/$DIST_NAME"/*/ | head -1)
+  if ! ls -d "$DIR${DIST_NAME%-bin}" >/dev/null 2>&1; then
+    curl -fL --retry 3 -o "$DIR$DIST_NAME.zip.part" "$DIST_URL" && mv "$DIR$DIST_NAME.zip.part" "$DIR$DIST_NAME.zip"
+  fi
+fi
+
+# 3. Build.
+say "Building Quark (first build takes ~10 min)"
+./gradlew :app:app:assembleDefaultRelease --console=plain -q || die "Build failed (see output above)."
+[ -f "$APK" ] || die "APK not found at $APK"
+
+# 4. Install (-g grants all runtime permissions: contacts, calendar, location, notifications...).
+say "Installing"
+if ! OUT=$(adb install -r -g "$APK" 2>&1); then
+  echo "$OUT"
+  case "$OUT" in
+    *USER_RESTRICTED*|*INSTALL_FAILED_ABORTED*)
+      die "Phone blocked the install. On vivo/iQOO: Developer options > enable 'Install via USB' (and confirm the on-screen prompt), then rerun." ;;
+    *UPDATE_INCOMPATIBLE*)
+      die "An older Quark signed with a different key is installed. Uninstall it: adb uninstall $PKG" ;;
+    *) die "Install failed." ;;
+  esac
+fi
+
+# 5. Special permissions that -g cannot grant. Each is best-effort: OEM builds may refuse some.
+say "Granting special access"
+adb shell appops set --uid "$PKG" MANAGE_EXTERNAL_STORAGE allow \
+  && echo "  all-files access: ok (file search)" || echo "  all-files access: grant manually in Settings > Apps > Quark"
+adb shell cmd notification allow_listener "$PKG/de.mm20.launcher2.notifications.NotificationService" >/dev/null 2>&1 \
+  && echo "  notification access: ok (media controls, badges)" || echo "  notification access: optional, enable in Quark settings"
+adb shell cmd deviceidle whitelist "+$PKG" >/dev/null 2>&1 \
+  && echo "  battery optimisation: exempted (weather/file index updates)" || echo "  battery optimisation: set Quark to 'No restrictions' manually"
+
+# 6. Default home screen.
+say "Setting Quark as the default home app"
+if adb shell cmd role add-role-holder --user 0 android.app.role.HOME "$PKG" 0 >/dev/null 2>&1 \
+   && adb shell cmd role get-role-holders --user 0 android.app.role.HOME | grep -q "$PKG"; then
+  echo "  default home: ok"
+else
+  echo "  Could not set automatically: choose Quark in the screen that opens now."
+  adb shell am start -a android.settings.HOME_SETTINGS >/dev/null 2>&1 || true
+fi
+
+# 7. Launch.
+adb shell am start -n "$PKG/$ACTIVITY" >/dev/null 2>&1 || true
+say "Done. Quark is running on your phone."
+if [ -z "${SPOTIFY_CLIENT_ID:-}" ] && ! grep -q '^spotify.clientId=.\+' local.properties 2>/dev/null; then
+  echo "Spotify search is off: put spotify.clientId=<your client id> in local.properties (or export SPOTIFY_CLIENT_ID) and rerun."
+fi

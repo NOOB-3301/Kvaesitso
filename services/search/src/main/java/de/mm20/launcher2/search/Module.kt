@@ -12,6 +12,7 @@ val searchModule = module {
             get(named<Contact>()),
             get(named<File>()),
             get(named<Article>()),
+            getOrNull(named("spotify")),
             get(named<Location>()),
             get(),
             get(),

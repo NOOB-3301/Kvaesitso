@@ -7,6 +7,7 @@ import android.provider.ContactsContract
 import android.telephony.PhoneNumberUtils
 import androidx.core.database.getLongOrNull
 import androidx.core.database.getStringOrNull
+import de.mm20.launcher2.contacts.WhatsAppContacts
 import de.mm20.launcher2.ktx.distinctByEquality
 import de.mm20.launcher2.search.Contact
 import de.mm20.launcher2.search.contact.ContactInfoType
@@ -139,8 +140,12 @@ internal class AndroidContactProvider(
                     }
 
                     else -> {
+                        val mime = dataCursor.getStringOrNull(mimeTypeColumn)
+                        val wa = WhatsAppContacts.kindOf(mime)
                         customActions += CustomContactAction(
-                            label = dataCursor.getStringOrNull(data3Column) ?: continue,
+                            label = if (wa != null) {
+                                WhatsAppContacts.label(wa, WhatsAppContacts.isBusiness(mime))
+                            } else dataCursor.getStringOrNull(data3Column) ?: continue,
                             packageName = dataCursor.getStringOrNull(accountTypeColumn) ?: continue,
                             mimeType = dataCursor.getStringOrNull(mimeTypeColumn) ?: continue,
                             uri = ContentUris.withAppendedId(
@@ -190,7 +195,7 @@ internal class AndroidContactProvider(
                 },
                 emailAddresses = emailAddresses.distinct(),
                 postalAddresses = postalAddresses.distinct(),
-                customActions = customActions.distinct(),
+                customActions = customActions.distinct().sortedBy { WhatsAppContacts.sortKey(it) },
                 lookupKey = lookUpKey
             )
         }

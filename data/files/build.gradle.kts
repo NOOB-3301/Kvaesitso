@@ -48,6 +48,7 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.datastore)
+    implementation(libs.androidx.work)
 
     implementation(libs.bundles.androidx.lifecycle)
 
@@ -62,4 +63,6 @@ dependencies {
     implementation(project(":core:permissions"))
     implementation(project(":core:crashreporter"))
     implementation(project(":core:preferences"))
+
+    testImplementation(libs.junit)
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.provider.MediaStore
 import androidx.core.database.getStringOrNull
 import de.mm20.launcher2.crashreporter.CrashReporter
+import de.mm20.launcher2.files.index.FileIndex
 import de.mm20.launcher2.permissions.PermissionGroup
 import de.mm20.launcher2.permissions.PermissionsManager
 import de.mm20.launcher2.search.File
@@ -19,6 +20,25 @@ internal class LocalFileProvider(
             return@withContext emptyList()
         }
         if (query.length < 2 || query.isBlank()) return@withContext emptyList()
+        val index = FileIndex.get(context)
+        index.onSearchStarted()
+        if (index.isReady) {
+            try {
+                return@withContext index.search(query).mapNotNull { r ->
+                    val f = java.io.File(r.path)
+                    if (!f.exists()) return@mapNotNull null
+                    val directory = f.isDirectory
+                    val mimeType = (r.mime.takeIf { it != null && it != "application/octet-stream" }
+                        ?: if (directory) "resource/folder" else LocalFile.getMimetypeByFileExtension(r.path.substringAfterLast('.')))
+                    LocalFile(
+                        path = r.path, mimeType = mimeType, size = r.size, isDirectory = directory,
+                        id = r.id, metaData = LocalFile.getMetaData(context, mimeType, r.path)
+                    )
+                }
+            } catch (e: Exception) {
+                CrashReporter.logException(e) // fall through to MediaStore query
+            }
+        }
         val results = mutableListOf<LocalFile>()
         val uri = MediaStore.Files.getContentUri("external").buildUpon()
             .appendQueryParameter("limit", "10").build()
