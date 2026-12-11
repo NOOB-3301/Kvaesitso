@@ -12,6 +12,14 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import java.util.Locale
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -64,12 +72,26 @@ internal class SpotifyRepository(private val auth: SpotifyAuth) : SearchableRepo
 
     override fun search(query: String, allowNetwork: Boolean): Flow<List<Article>> = flow {
         val q = query.trim()
-        if (!allowNetwork || q.length < 3 || auth.clientId.isBlank()) {
+        if (!allowNetwork || q.length < 3) {
             emit(emptyList())
             return@flow
         }
         if (!auth.isLoggedIn) {
-            emit(if (q.startsWith("spot", ignoreCase = true)) listOf(connectItem) else emptyList())
+            val connect = if (auth.clientId.isNotBlank() && q.startsWith("spot", ignoreCase = true)) listOf(connectItem) else emptyList()
+            val key = "cat:" + queryCacheKey(q)
+            val cached = synchronized(cache) { cache[key] }?.takeIf { System.currentTimeMillis() - it.first < 5 * 60_000 }
+            if (cached != null) {
+                emit(connect + cached.second)
+                return@flow
+            }
+            delay(300)
+            val result = catalogSearch(q)
+            if (result.isNotEmpty()) synchronized(cache) { cache[key] = System.currentTimeMillis() to result }
+            emit(connect + result)
+            return@flow
+        }
+        if (auth.clientId.isBlank()) {
+            emit(emptyList())
             return@flow
         }
         val key = queryCacheKey(q)
@@ -88,6 +110,49 @@ internal class SpotifyRepository(private val auth: SpotifyAuth) : SearchableRepo
         if (result.isNotEmpty()) synchronized(cache) { cache[key] = System.currentTimeMillis() to result }
         emit(result)
     }
+
+    private suspend fun catalogSearch(q: String): List<Article> = coroutineScope {
+        val country = Locale.getDefault().country.ifBlank { "IN" }
+        suspend fun get(url: String, params: Map<String, String>): JsonObject? = withTimeoutOrNull(2500) {
+            runCatchingNonCancel {
+                val resp = http.get(url) { params.forEach { (k, v) -> parameter(k, v) } }
+                if (resp.status.isSuccess()) json.parseToJsonElement(resp.bodyAsText()).jsonObject else null
+            }
+        }
+        val itunes = listOf("song" to 4, "album" to 2, "musicArtist" to 2).map { (entity, limit) ->
+            async {
+                val r = get("https://itunes.apple.com/search", mapOf("term" to q, "media" to "music", "country" to country, "entity" to entity, "limit" to "$limit"))
+                parseItunes(r)
+            }
+        }
+        val deezer = listOf("track" to 3, "album" to 2, "artist" to 2).map { (kind, limit) ->
+            async { parseDeezer(kind, get("https://api.deezer.com/search/$kind", mapOf("q" to q, "limit" to "$limit"))) }
+        }
+        mergeCatalog(itunes.awaitAll().flatten(), deezer.awaitAll().flatten(), query = q).map { it.toItem() }
+    }
+
+    private fun JsonObject?.str(k: String) = (this?.get(k) as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject?.obj(k: String) = this?.get(k) as? JsonObject
+
+    private fun parseItunes(r: JsonObject?): List<CatalogEntry> =
+        (r?.get("results") as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject) }.mapNotNull { o ->
+            val art = o.str("artworkUrl100")?.replace("100x100bb", "200x200bb")
+            when {
+                o.str("kind") == "song" -> CatalogEntry(CatalogType.Song, o.str("trackName") ?: return@mapNotNull null, o.str("artistName").orEmpty(), o.str("collectionName"), art)
+                o.str("wrapperType") == "collection" -> CatalogEntry(CatalogType.Album, o.str("collectionName") ?: return@mapNotNull null, o.str("artistName").orEmpty(), null, art)
+                o.str("wrapperType") == "artist" -> CatalogEntry(CatalogType.Artist, o.str("artistName") ?: return@mapNotNull null, o.str("artistName").orEmpty())
+                else -> null
+            }
+        }
+
+    private fun parseDeezer(kind: String, r: JsonObject?): List<CatalogEntry> =
+        (r?.get("data") as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject) }.mapNotNull { o ->
+            when (kind) {
+                "track" -> CatalogEntry(CatalogType.Song, o.str("title") ?: return@mapNotNull null, o.obj("artist").str("name").orEmpty(), o.obj("album").str("title"), o.obj("album").str("cover_medium"))
+                "album" -> CatalogEntry(CatalogType.Album, o.str("title") ?: return@mapNotNull null, o.obj("artist").str("name").orEmpty(), null, o.str("cover_medium"))
+                else -> CatalogEntry(CatalogType.Artist, o.str("name") ?: return@mapNotNull null, o.str("name").orEmpty(), null, o.str("picture_medium"))
+            }
+        }
 
     private suspend fun fetch(q: String): List<Article> = coroutineScope {
         val own = async { runCatchingNonCancel { ownPlaylists().filter { it.label.contains(q, ignoreCase = true) } } ?: emptyList() }

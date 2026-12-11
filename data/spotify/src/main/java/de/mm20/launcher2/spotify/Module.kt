@@ -12,4 +12,5 @@ val spotifyModule = module {
     // Qualified by name (not named<Article>()) so it does not replace the Wikipedia repository.
     single<SearchableRepository<Article>>(named("spotify")) { SpotifyRepository(get()) }
     factory<SearchableDeserializer>(named(SpotifyItem.Domain)) { SpotifyDeserializer() }
+    factory<SearchableDeserializer>(named(MusicCatalogItem.Domain)) { MusicCatalogDeserializer() }
 }
