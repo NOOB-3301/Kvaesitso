@@ -257,7 +257,8 @@ class SearchVM : ViewModel(), KoinComponent {
                 ) else flowOf(emptyList())
                 searchService.search(
                     query,
-                    filters = filters,
+                    // Category chips only prioritize: search everything.
+                    filters = SearchFilters(allowNetwork = filters.allowNetwork, hiddenItems = filters.hiddenItems),
                     previousResults,
                 )
                     .combine(hiddenItemKeys) { results, hiddenKeys -> results to hiddenKeys }
@@ -319,18 +320,19 @@ class SearchVM : ViewModel(), KoinComponent {
                         }
 
                         if (launchOnEnter.value) {
-                            bestMatch.value = when {
-                                appResults.isNotEmpty() -> appResults.first()
-                                appShortcutResults.isNotEmpty() -> appShortcutResults.first()
-                                calendarResults.isNotEmpty() -> calendarResults.first()
-                                locationResults.isNotEmpty() -> locationResults.first()
-                                contactResults.isNotEmpty() -> contactResults.first()
-                                articleResults.isNotEmpty() -> articleResults.first()
-                                websiteResults.isNotEmpty() -> websiteResults.first()
-                                fileResults.isNotEmpty() -> fileResults.first()
-                                searchActionResults.isNotEmpty() -> searchActionResults.first()
-                                else -> null
-                            }
+                            val prioritize = !filters.allCategoriesEnabled
+                            bestMatch.value = listOf(
+                                filters.apps to appResults.firstOrNull(),
+                                filters.shortcuts to appShortcutResults.firstOrNull(),
+                                filters.events to calendarResults.firstOrNull(),
+                                filters.places to locationResults.firstOrNull(),
+                                filters.contacts to contactResults.firstOrNull(),
+                                filters.articles to articleResults.firstOrNull(),
+                                filters.websites to websiteResults.firstOrNull(),
+                                filters.files to fileResults.firstOrNull(),
+                            ).sortedBy { !(prioritize && it.first) }
+                                .firstNotNullOfOrNull { it.second }
+                                ?: searchActionResults.firstOrNull()
                         } else {
                             bestMatch.value = null
                         }

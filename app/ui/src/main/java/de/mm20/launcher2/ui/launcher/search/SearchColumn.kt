@@ -242,7 +242,7 @@ fun SearchColumn(
                         selectedIndex = selectedAppIndex,
                         onSelect = { selectedAppIndex = it },
                     )
-                } else if (!isSearchEmpty || allAppsEnabled) {
+                } else if (isSearchEmpty && allAppsEnabled) {
                     AppResults(
                         apps = apps,
                         highlightedItem = bestMatch as? Application,
@@ -255,8 +255,21 @@ fun SearchColumn(
                 }
 
                 if (!isSearchEmpty) {
-
-                    ShortcutResults(
+                    val f = viewModel.filters.value
+                    val prioritize = !f.allCategoriesEnabled
+                    val appsSection: LazyListScope.() -> Unit = {
+                        AppResults(
+                            apps = apps,
+                            highlightedItem = bestMatch as? Application,
+                            columns = columns,
+                            reverse = reverse,
+                            showList = showList,
+                            selectedIndex = selectedAppIndex,
+                            onSelect = { selectedAppIndex = it },
+                        )
+                    }
+                    val shortcutsSection: LazyListScope.() -> Unit = {
+ShortcutResults(
                         shortcuts = appShortcuts,
                         missingPermission = missingShortcutsPermission,
                         onPermissionRequest = {
@@ -274,8 +287,9 @@ fun SearchColumn(
                             viewModel.expandCategory(SearchCategory.Shortcuts)
                         },
                     )
-
-                    UnitConverterResults(
+                    }
+                    val toolsSection: LazyListScope.() -> Unit = {
+UnitConverterResults(
                         converters = unitConverter,
                         reverse = reverse,
                         truncate = expandedCategory != SearchCategory.UnitConverter,
@@ -288,8 +302,9 @@ fun SearchColumn(
                         calculator,
                         reverse = reverse
                     )
-
-                    CalendarResults(
+                    }
+                    val eventsSection: LazyListScope.() -> Unit = {
+CalendarResults(
                         events = events,
                         missingPermission = missingCalendarPermission,
                         onPermissionRequest = {
@@ -307,8 +322,9 @@ fun SearchColumn(
                             viewModel.expandCategory(SearchCategory.Calendar)
                         }
                     )
-
-                    ContactResults(
+                    }
+                    val contactsSection: LazyListScope.() -> Unit = {
+ContactResults(
                         contacts = contacts,
                         missingPermission = missingContactsPermission,
                         onPermissionRequest = {
@@ -326,8 +342,9 @@ fun SearchColumn(
                             viewModel.expandCategory(SearchCategory.Contacts)
                         },
                     )
-
-                    LocationResults(
+                    }
+                    val placesSection: LazyListScope.() -> Unit = {
+LocationResults(
                         locations = locations,
                         missingPermission = missingLocationPermission,
                         onPermissionRequest = {
@@ -345,21 +362,27 @@ fun SearchColumn(
                             viewModel.expandCategory(SearchCategory.Location)
                         }
                     )
-                    ArticleResults(
+                    }
+                    val articlesSection: LazyListScope.() -> Unit = {
+ArticleResults(
                         articles = wikipedia,
                         selectedIndex = selectedArticleIndex,
                         onSelect = { selectedArticleIndex = it },
                         highlightedItem = bestMatch as? Article,
                         reverse = reverse,
                     )
-                    WebsiteResults(
+                    }
+                    val websitesSection: LazyListScope.() -> Unit = {
+WebsiteResults(
                         websites = website,
                         selectedIndex = selectedWebsiteIndex,
                         onSelect = { selectedWebsiteIndex = it },
                         highlightedItem = bestMatch as? Website,
                         reverse = reverse,
                     )
-                    FileResults(
+                    }
+                    val filesSection: LazyListScope.() -> Unit = {
+FileResults(
                         files = files,
                         onPermissionRequest = {
                             viewModel.requestFilesPermission(context as AppCompatActivity)
@@ -379,6 +402,18 @@ fun SearchColumn(
                             viewModel.expandCategory(SearchCategory.Files)
                         }
                     )
+                    }
+                    listOf(
+                        f.apps to appsSection,
+                        f.shortcuts to shortcutsSection,
+                        f.tools to toolsSection,
+                        f.events to eventsSection,
+                        f.contacts to contactsSection,
+                        f.places to placesSection,
+                        f.articles to articlesSection,
+                        f.websites to websitesSection,
+                        f.files to filesSection,
+                    ).sortedBy { !(prioritize && it.first) }.forEach { it.second(this) }
                 }
             }
         }
