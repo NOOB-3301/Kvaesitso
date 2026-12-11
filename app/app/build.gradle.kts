@@ -30,7 +30,7 @@ android {
         }
     }
     defaultConfig {
-        applicationId = "de.mm20.launcher2"
+        applicationId = "dev.arka.quark"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = System.getenv("VERSION_CODE_OVERRIDE")?.toIntOrNull() ?: 2026120900
@@ -49,7 +49,7 @@ android {
 
     buildTypes {
         release {
-            applicationIdSuffix = ".release"
+            // Quark: release keeps the bare id dev.arka.quark
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

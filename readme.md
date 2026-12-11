@@ -1,3 +1,9 @@
+# Quark
+
+Quark is a personal fork of [Kvaesitso](https://github.com/MM2-0/Kvaesitso) by MM2-0 and contributors, licensed under GPL-3.0. All original credit goes to the Kvaesitso authors. Added in Quark: file index search, Android settings search, Spotify search, Open-Meteo weather, WhatsApp contact results.
+
+---
+
 # Kvaesitso
 
 <img src="https://raw.githubusercontent.com/MM2-0/Kvaesitso/main/assets/icons/ic_launcher.png" width="128">
