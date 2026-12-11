@@ -97,6 +97,16 @@ abstract class SharedLauncherActivity(
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
         }
+        // Quark: OEM ROMs (e.g. OriginOS) keep unknown launchers at 60 Hz; ask for the fastest mode up to 120 Hz.
+        @Suppress("DEPRECATION")
+        val display = if (isAtLeastApiLevel(30)) display else windowManager.defaultDisplay
+        display?.let { d ->
+            val cur = d.mode
+            d.supportedModes
+                .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight && it.refreshRate <= 121f }
+                .maxByOrNull { it.refreshRate }
+                ?.let { m -> window.attributes = window.attributes.apply { preferredDisplayModeId = m.modeId } }
+        }
         super.onCreate(savedInstanceState)
 
         if (savedInstanceState != null) {

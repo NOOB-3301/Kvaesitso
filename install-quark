@@ -61,6 +61,9 @@ if ! OUT=$(adb install -r -g "$APK" 2>&1); then
   esac
 fi
 
+# Precompile the whole app (no baseline profile ships with Kvaesitso) so scrolling is smooth from the first run.
+adb shell cmd package compile -m speed -f "$PKG" >/dev/null 2>&1 && echo "  precompiled for speed" || true
+
 # 5. Special permissions that -g cannot grant. Each is best-effort: OEM builds may refuse some.
 say "Granting special access"
 adb shell appops set --uid "$PKG" MANAGE_EXTERNAL_STORAGE allow \
