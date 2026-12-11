@@ -83,6 +83,4 @@ fi
 # 7. Launch.
 adb shell am start -n "$PKG/$ACTIVITY" >/dev/null 2>&1 || true
 say "Done. Quark is running on your phone."
-if [ -z "${SPOTIFY_CLIENT_ID:-}" ] && ! grep -q '^spotify.clientId=.\+' local.properties 2>/dev/null; then
-  echo "Spotify search is off: put spotify.clientId=<your client id> in local.properties (or export SPOTIFY_CLIENT_ID) and rerun."
-fi
+echo "Music search works out of the box (iTunes/Deezer -> opens in Spotify)."
