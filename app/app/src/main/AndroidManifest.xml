@@ -21,7 +21,7 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Quark: removed REQUEST_INSTALL_PACKAGES; payment apps (e.g. CRED) flag sideloaded apps that can install apps. -->
     <uses-permission android:name="android.permission.INTERACT_ACROSS_PROFILES" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <uses-permission
@@ -47,6 +47,11 @@
         android:theme="@style/LauncherTheme"
         android:usesCleartextTraffic="true"
         tools:ignore="GoogleAppIndexingWarning">
+        <!-- Quark: an accessibility service on a sideloaded app trips payment-app fraud checks (CRED). Gesture global actions (lock, recents, shade) are off. -->
+        <service
+            android:name="de.mm20.launcher2.globalactions.LauncherAccessibilityService"
+            tools:node="remove" />
+
 
         <meta-data
             android:name="android.webkit.WebView.MetricsOptOut"

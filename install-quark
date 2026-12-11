@@ -68,8 +68,8 @@ adb shell cmd package compile -m speed -f "$PKG" >/dev/null 2>&1 && echo "  prec
 say "Granting special access"
 adb shell appops set --uid "$PKG" MANAGE_EXTERNAL_STORAGE allow \
   && echo "  all-files access: ok (file search)" || echo "  all-files access: grant manually in Settings > Apps > Quark"
-adb shell cmd notification allow_listener "$PKG/de.mm20.launcher2.notifications.NotificationService" >/dev/null 2>&1 \
-  && echo "  notification access: ok (media controls, badges)" || echo "  notification access: optional, enable in Quark settings"
+# Notification access is NOT granted: payment apps (CRED) treat apps that can read notifications/OTPs as a risk.
+adb shell cmd notification disallow_listener "$PKG/de.mm20.launcher2.notifications.NotificationService" >/dev/null 2>&1 || true
 adb shell cmd deviceidle whitelist "+$PKG" >/dev/null 2>&1 \
   && echo "  battery optimisation: exempted (weather/file index updates)" || echo "  battery optimisation: set Quark to 'No restrictions' manually"
 
