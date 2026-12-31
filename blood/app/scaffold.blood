@@ -139,8 +139,6 @@ fn Quark.settle(mut q: Quark, to: f32, speed: f32) {
         q.scaffold.bar_away = 0.0
         if q.page == .Search {
             q.search()
-            // Home does not draw the field, so its identity is an old one: focus has to wait for the new one.
-            if q.fields.get_view("query") is .Some(f) { std.cell.Cell.set(f.id, 0) }
             if q.prefs.flag("searchBarKeyboard") { q.focus("query") }
         }
     }

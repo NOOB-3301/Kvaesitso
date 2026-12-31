@@ -68,11 +68,8 @@ test "the keyboard switch is saved and decides whether the drawer opens the keyb
         q.out.clear()
         q.settings_on(.Flip("searchBarKeyboard"), mut cmds)
         assert q.prefs.flag("searchBarKeyboard") == on && q.out[0].code == OUT_SAVE
-        q.type_in("query", "")
-        if q.fields.get_view("query") is .Some(f) { std.cell.Cell.set(f.id, 7) }
         q.scaffold_go(.Search)
         assert (q.focus_next is .Some(_)) == on
-        if q.fields.get_view("query") is .Some(f) { assert std.cell.Cell.get(f.id) == 0 }
         q.scaffold_go(.Home)
         q.focus_next = .None
     }
