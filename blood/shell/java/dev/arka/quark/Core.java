@@ -51,7 +51,7 @@ final class Core extends Feature {
     private static final String AGENT = "Quark/1.0 (Android)";
 
     /** Blood drops messages until it has a surface. Only touched on the worker thread. */
-    private boolean ready;
+    boolean ready;
     private final Map<String, Future<?>> requests = new ConcurrentHashMap<>();
     private final BroadcastReceiver changes = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) { home.systemChanged(); }
@@ -75,7 +75,7 @@ final class Core extends Feature {
 
     @Override void receive(int code, Bridge.In in) throws Exception {
         switch (code) {
-            case READY: ready = true; sentStrings = ""; sendStrings(); sendSystem(); sendFiles(); break;
+            case READY: ready = true; sentStrings = ""; sendStrings(); sendSystem(); sendFiles(); home.feature(SettingsHost.class).offer(); break;
             case OPEN: {
                 String key = in.text(), data = in.text();
                 home.runOnUiThread(() -> home.open(key, data));

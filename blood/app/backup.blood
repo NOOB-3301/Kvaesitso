@@ -1,13 +1,157 @@
-/// Backup and restore in the old app's format.
+/// Restores the old app's `.kvaesitso` backups: Java unzips the file, this turns its parts into Quark's own files.
 namespace quark
 
-pub struct Backup { stub: bool = false }
+pub struct Backup {
+    /// The parts of a backup waiting for a yes, by name.
+    offered: Map<str, str> = Map.new()
+}
 
 @derive(Eq)
-pub enum BackupMsg { None }
+pub enum BackupMsg { Restore, Cancel }
 
-pub fn Quark.backup_on(mut q: Quark, move m: BackupMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.backup.stub = true }
+/// A backup file was opened. Pictures of quick actions come as `asset.searchaction.<n>` with the path of their copy.
+pub fn Quark.backup_offer(mut q: Quark, mut r: Reader) {
+    q.backup.offered.clear()
+    while r.more() { let (name, text) = (r.text(), r.text()); q.backup.offered.insert(name, text) }
+    // Format 1.x; before 1.9 the settings were in another format.
+    let format = json_text(json_get(q.backup.offered.lookup("meta") ?? "", "format"))
+    if !format.starts_with("1.") || !q.backup.offered.contains("settings.json") {
+        q.backup.offered.clear()
+        q.toast(q.t("restore_invalid_file"))
+    }
+}
+
+/// The rows of every page of a table: "favorites.0000", "favorites.0001" and so on.
+fn backup_rows(files: Map<str, str>, table: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in files.keys_view() { if name.starts_with("$table.") { names.push(name.clone()) } }
+    names.sort()
+    let out: Vec<str> = []
+    for name in names { for row in json_elements(files.lookup(name) ?? "[]") { out.push(row.clone()) } }
+    out
+}
+
+fn by_position(move rows: Vec<str>) -> Vec<str> {
+    let keyed: Vec<(i64, str)> = []
+    for row in rows { keyed.push((json_int(row, "position"), row.clone())) }
+    keyed.sort_by({ (a: (i64, str), b: (i64, str)) -> Ordering => a.0.cmp(b.0) })
+    let out: Vec<str> = []
+    for k in keyed { out.push(k.1.clone()) }
+    out
+}
+
+fn json_list(rows: [str]) -> str {
+    let out = "["
+    for i in 0..rows.len() { if i > 0 { out.push(",") }; out.push(rows[i]) }
+    out.push("]")
+    out
+}
+
+/// Quark's own files for a backup, and how many other apps' widgets were left out: Android ties those to the
+/// launcher that added them, and a backup does not say which app they are from.
+fn from_backup(files: Map<str, str>) -> (Vec<(str, str)>, u64) {
+    let out: Vec<(str, str)> = []
+    out.push(("settings.json", files.lookup("settings.json") ?? "{}"))
+
+    let items: Vec<str> = []
+    for row in backup_rows(files, "favorites") { items.push(json_with(row, "hidden", "${json_int(row, "visibility")}")) }
+    out.push(("searchables.json", json_list(items)))
+    out.push(("customattrs.json", json_list(backup_rows(files, "customizations"))))
+
+    let actions: Vec<str> = []
+    for row in by_position(backup_rows(files, "searchactions")) {
+        let picture = json_text(json_get(row, "customIcon"))
+        actions.push(if picture.is_empty() { row.clone() } else { json_with(row, "customIcon", json_quote(files.lookup(picture) ?? "")) })
+    }
+    out.push(("searchactions.json", json_list(actions)))
+
+    let widgets: Vec<str> = []
+    let left_out: u64 = 0
+    for row in by_position(backup_rows(files, "widgets2")) {
+        if json_text(json_get(row, "type")) == "app" { left_out += 1; continue }
+        // Pages have fixed ids ending in 1 to 4; rows without one belonged to a list inside another widget.
+        let parent = json_text(json_get(row, "parentId"))
+        let page: u64 = if parent.ends_with("0002") { 1 } else if parent.ends_with("0003") { 2 } else if parent.ends_with("0004") { 3 } else { 0 }
+        let config = json_text(json_get(row, "config"))
+        if !config.starts_with("{") { config = "{}" }
+        widgets.push("{\"id\":${json_get(row, "id")},\"type\":${json_get(row, "type")},\"page\":$page,\"config\":$config}")
+    }
+    out.push(("widgets.json", json_list(widgets)))
+
+    // Only the six base colors: Quark derives every role from them.
+    let colors: Vec<str> = []
+    for row in backup_rows(files, "colors") {
+        let seeds: Vec<str> = []
+        for name in ["corePaletteA1", "corePaletteA2", "corePaletteA3", "corePaletteN1", "corePaletteN2", "corePaletteE"] {
+            seeds.push(if json_get(row, name) == "null" { "\"\"" } else { json_quote(hex6((json_int(row, name) & 0xFFFFFF).to_u32())) })
+        }
+        colors.push("{\"id\":${json_get(row, "id")},\"name\":${json_get(row, "name")},\"seeds\":${json_list(seeds)}}")
+    }
+    out.push(("colors.json", json_list(colors)))
+    (out, left_out)
+}
+
+pub fn Quark.backup_on(mut q: Quark, move m: BackupMsg, mut _cmds: ui.Cmds<Msg>) {
+    if m == .Restore && !q.backup.offered.is_empty() {
+        let (files, left_out) = from_backup(q.backup.offered)
+        q.files.clear()
+        for f in files { q.save(f.0, f.1); q.files.insert(f.0.clone(), f.1.clone()) }
+        q.load()
+        q.toast(if left_out == 0 { q.t("restore_complete") } else { "${q.t("restore_complete")} ${q.tf("restore_widgets_left_out", ["$left_out"])}" })
+    }
+    q.backup.offered.clear()
+}
+
 /// Pop-ups, sheets and dialogs, drawn over everything else.
-pub fn Quark.backup_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
+pub fn Quark.backup_overlay(q: Quark, mut v: ui.View<Msg>) {
+    if q.backup.offered.is_empty() { return }
+    q.dialog(mut v, "restore", q.t("preference_restore"), .Backup(.Cancel)) { mut v =>
+        words(mut v, "t", q.t("restore_replaces"), .Body, q.theme.on_surface_variant)
+        v.row("b", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+            q.button(mut v, "no", q.t("close"), .Text, .Backup(.Cancel))
+            q.button(mut v, "yes", q.t("preference_restore"), .Filled, .Backup(.Restore))
+        }
+    }
+}
+
 /// Closes this feature's topmost overlay or inner screen; false if there was none.
-pub fn Quark.backup_back(mut _q: Quark) -> bool { false }
+pub fn Quark.backup_back(mut q: Quark) -> bool {
+    if q.backup.offered.is_empty() { return false }
+    q.backup.offered.clear()
+    true
+}
+
+fn backup_message(parts: [(str, str)]) -> Reader {
+    let b = std.bytes.Bytes.new()
+    for p in parts { put_text(mut b, p.0); put_text(mut b, p.1) }
+    Reader { data: std.bytes.Bytes.into_vec(move b) }
+}
+
+test "an old backup is restored after a yes, and only a backup is offered" {
+    let q = Quark {}
+    let cmds = ui.Cmds.new<Msg>()
+    q.backup_offer(mut backup_message([("meta", "{\"format\":\"2.0\"}"), ("settings.json", "{}")]))
+    assert !q.backup_back()
+    let parts = [
+        ("meta", "{\"format\":\"1.9\"}")
+        ("settings.json", "{\"gridColumnCount\":4}")
+        ("favorites.0000", "[{\"key\":\"app://a:A\",\"type\":\"app\",\"visibility\":2,\"launchCount\":7,\"pinPosition\":1,\"searchable\":\"{}\",\"weight\":0.5}]")
+        ("favorites.0001", "[{\"key\":\"app://b:B\",\"type\":\"app\",\"visibility\":0,\"launchCount\":3,\"pinPosition\":0,\"searchable\":\"{}\",\"weight\":0.1}]")
+        ("customizations.0000", "[{\"key\":\"app://b:B\",\"value\":\"Bee\",\"type\":\"label\"}]")
+        ("searchactions.0000", "[{\"position\":1,\"type\":\"call\"},{\"position\":0,\"type\":\"url\",\"customIcon\":\"asset.searchaction.0000\"}]")
+        ("asset.searchaction.0000", "/x/icon")
+        ("widgets2.0000", "[{\"config\":\"{}\",\"position\":1,\"type\":\"music\",\"id\":\"m\",\"parentId\":\"00000000-0000-0000-0000-000000000001\"},{\"config\":\"\",\"position\":0,\"type\":\"weather\",\"id\":\"w\",\"parentId\":\"00000000-0000-0000-0000-000000000001\"},{\"config\":\"{\\\"widgetId\\\":5}\",\"position\":2,\"type\":\"app\",\"id\":\"x\",\"parentId\":\"00000000-0000-0000-0000-000000000001\"},{\"config\":\"{}\",\"position\":0,\"type\":\"favorites\",\"id\":\"f\",\"parentId\":\"00000000-0000-0000-0000-000000000002\"}]")
+        ("colors.0000", "[{\"id\":\"c\",\"name\":\"Mine\",\"corePaletteA1\":-65536}]")
+    ]
+    q.backup_offer(mut backup_message(parts))
+    assert q.prefs.int("gridColumnCount") == 5
+    q.backup_on(.Restore, mut cmds)
+    assert q.prefs.int("gridColumnCount") == 4 && q.prefs.flag("wallpaperBlur")
+    assert q.pinned("app://a:A") && q.hidden_level("app://a:A") == 2 && q.weight_of("app://b:B") > 0.05
+    assert json_text(json_get(q.tools.rows[0], "customIcon")) == "/x/icon" && json_text(json_get(q.tools.rows[1], "type")) == "call"
+    let order = ""
+    for w in q.widgets.all { order.push("${w.id}${w.page} ") }
+    assert order == "w0 f1 m0 "
+    assert q.themes.own[0].seeds[0] == "ff0000" && q.themes.own[0].seeds[1] == ""
+    assert !q.backup_back()
+}

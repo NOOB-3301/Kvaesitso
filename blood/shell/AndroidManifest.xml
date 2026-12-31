@@ -38,6 +38,13 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- Backups of the old app. Files apps know their type only by the generic name. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content" android:mimeType="application/vnd.de.mm20.launcher2.backup"/>
+                <data android:scheme="content" android:mimeType="application/octet-stream"/>
+            </intent-filter>
         </activity>
         <activity android:name="dev.arka.quark.AddItemActivity" android:exported="true" android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>

@@ -271,7 +271,7 @@ fn Quark.clock_now(q: Quark) -> (u64, u64, u64) {
 fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 fn Quark.shown_hour(q: Quark, h: u64) -> u64 {
-    let day = match q.prefs.text("localeTimeFormat") { "TwelveHour" => false, "TwentyFourHour" => true, _ => q.system.hour24 }
+    let day = match q.prefs.text("localeTimeFormat") { "12h" => false, "24h" => true, _ => q.system.hour24 }
     if day { h } else if h % 12 == 0 { 12 } else { h % 12 }
 }
 

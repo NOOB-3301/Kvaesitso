@@ -110,6 +110,7 @@ public final class Home extends Activity {
         root.addView(layer);
         setContentView(root);
         for (Feature f : features) f.create();
+        if (state == null) opened(getIntent());
     }
 
     @Override protected void onStart() { super.onStart(); for (Feature f : features) f.start(); }
@@ -126,9 +127,14 @@ public final class Home extends Activity {
         super.onDestroy();
     }
 
+    private void opened(Intent i) {
+        if (Intent.ACTION_VIEW.equals(i.getAction()) && i.getData() != null) feature(SettingsHost.class).open(i.getData());
+    }
+
     /** The home button, while Quark is already open. */
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        opened(intent);
         if (Intent.ACTION_MAIN.equals(intent.getAction())) send(HOME, new Bridge.Out().u32(shown ? 1 : 0));
     }
 

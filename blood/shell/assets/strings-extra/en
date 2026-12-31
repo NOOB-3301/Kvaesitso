@@ -8,3 +8,5 @@ widget_all_day_events=All-day events
 widget_show_forecast=Show forecast
 menu_directions=Directions
 music_open_in=Open in %1$s
+restore_replaces=Replace all of Quark's settings, favorites, widgets and quick actions with the ones in this backup?
+restore_widgets_left_out=Widgets of other apps to add again: %1$s
