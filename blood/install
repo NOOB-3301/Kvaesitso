@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Installs Quark Blood on a USB-connected phone, grants its permissions and makes it the home app.
+#   blood/install              downloads the newest APK built by GitHub Actions
+#   blood/install FILE.apk     installs that APK
+#   KEEP_HOME=1 blood/install  leaves the current home app alone
+set -euo pipefail
+PKG=dev.arka.quark.blood
+REPO=NOOB-3301/Kvaesitso
+export PATH="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}/platform-tools:$PATH"
+
+say() { printf '\033[1;36m==> %s\033[0m\n' "$*"; }
+die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+command -v adb >/dev/null || die "adb not found"
+
+# An emulator is only used when ANDROID_SERIAL names it.
+if [ -z "${ANDROID_SERIAL:-}" ]; then
+  adb start-server >/dev/null 2>&1
+  adb devices | grep -v '^emulator-' | grep -q unauthorized && die "Unlock the phone, accept 'Allow USB debugging', then run this again."
+  ANDROID_SERIAL=$(adb devices | awk 'NR>1 && $2=="device" && $1 !~ /^emulator-/ {print $1; exit}')
+  [ -n "$ANDROID_SERIAL" ] || die "No phone found. Connect it by USB with Developer options > USB debugging on."
+fi
+export ANDROID_SERIAL
+say "Using $(adb shell getprop ro.product.model | tr -d '\r'), Android $(adb shell getprop ro.build.version.release | tr -d '\r')"
+
+APK=${1:-}
+if [ -z "$APK" ]; then
+  command -v gh >/dev/null || die "Install the GitHub CLI (gh), or pass an APK file."
+  TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+  RUN=$(gh run list --repo "$REPO" --workflow blood.yml --branch blood --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+  [ -n "$RUN" ] || die "No finished build on GitHub yet."
+  say "Downloading build $RUN"
+  gh run download "$RUN" --repo "$REPO" --dir "$TMP"
+  APK=$(find "$TMP" -name '*.apk' | head -1)
+fi
+[ -f "$APK" ] || die "No APK at $APK"
+
+say "Installing (-g grants contacts, calendar, location, calls and storage)"
+if ! OUT=$(adb install -r -g "$APK" 2>&1); then
+  echo "$OUT"
+  case "$OUT" in
+    *USER_RESTRICTED*|*INSTALL_FAILED_ABORTED*) die "The phone blocked it. On vivo/iQOO: Developer options > 'Install via USB', then run this again." ;;
+    *UPDATE_INCOMPATIBLE*) die "A copy signed with another key is installed. Back it up in its settings, then: adb uninstall $PKG" ;;
+    *) die "Install failed." ;;
+  esac
+fi
+adb shell cmd package compile -m speed -f "$PKG" >/dev/null 2>&1 || true
+
+try() { local name=$1; shift; if adb shell "$@" >/dev/null 2>&1; then echo "  $name: ok"; else echo "  $name: grant it by hand in Settings > Apps > Quark Blood"; fi; }
+say "Granting special access"
+try "all files (file search)" appops set --uid "$PKG" MANAGE_EXTERNAL_STORAGE allow
+try "battery (weather and file index)" cmd deviceidle whitelist "+$PKG"
+try "app widgets" appwidget grantbind --package "$PKG" --user 0
+echo "  notification access: left off, payment apps such as CRED flag it. Badges and the music widget need it; turn it on in Quark's settings if you want them."
+
+if [ -z "${KEEP_HOME:-}" ]; then
+  say "Making Quark Blood the home app"
+  adb shell cmd role add-role-holder --user 0 android.app.role.HOME "$PKG" 0 >/dev/null 2>&1 || true
+  if adb shell cmd role get-role-holders --user 0 android.app.role.HOME | grep -qx "$PKG"$'\r\?'; then echo "  ok"
+  else echo "  choose Quark Blood in the screen that opens"; adb shell am start -a android.settings.HOME_SETTINGS >/dev/null 2>&1 || true; fi
+fi
+adb shell am start -n "$PKG/dev.arka.quark.Home" >/dev/null
+say "Done"
