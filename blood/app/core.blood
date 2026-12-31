@@ -390,11 +390,14 @@ pub fn fill(s: str, args: [str]) -> str {
 /// Text that marks a node whose picture is missing; the shell finds these and asks Java for them.
 pub const PICTURE_MARK: str = "\u{1}"
 
+/// The name a picture is kept and asked for under.
+pub fn picture_key(key: str, w: f32, h: f32) -> str { "$key@${w.to_u32()}x${h.to_u32()}" }
+
 /// Draws a picture by key. Keys: `icon:<item key>` (app and item icons), `res:<drawable name>#RRGGBB` (the old
 /// app's vector icons, tinted), `url:<https address>`, `contact:<uri>`, `file:<uri>` (thumbnails), or a scheme a
 /// feature's Java half adds. Until it has loaded the space stays empty.
 pub fn Quark.image(q: Quark, mut v: ui.View<Msg>, name: str, key: str, w: f32, h: f32, radius: f32) {
-    let sized = "$key@${w.to_u32()}x${h.to_u32()}"
+    let sized = picture_key(key, w, h)
     let size = ui.Size { w, h }
     if q.pictures.get_view(sized) is .Some(p) {
         std.cell.Cell.set(p.used, v.now_ns)

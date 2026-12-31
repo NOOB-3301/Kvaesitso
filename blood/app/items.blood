@@ -536,6 +536,17 @@ pub fn Quark.item_icon(q: Quark, mut v: ui.View<Msg>, key: str, item: Item, size
     }
 }
 
+/// The pictures of the first `most` apps in the drawer, to load before it opens.
+pub fn Quark.drawer_pictures(q: Quark, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if q.page != .Home || !q.prefs.flag("searchAllApps") || q.prefs.flag("gridList") { return out }
+    let size = q.grid_icon()
+    for i in 0..std.num.min(q.items.apps.len(), most) { out.push(picture_key(q.icon_key(q.items.apps[i].item), size, size)) }
+    out
+}
+
+pub fn Quark.grid_icon(q: Quark) -> f32 { std.num.clamp(q.prefs.num("gridIconSize"), 24.0, 96.0).to_f32() }
+
 /// Items as icons with labels, or as a list, following the grid settings.
 pub fn Quark.item_grid(q: Quark, mut v: ui.View<Msg>, key: str, items: [Item]) {
     if items.len() == 0 { return }
@@ -545,7 +556,7 @@ pub fn Quark.item_grid(q: Quark, mut v: ui.View<Msg>, key: str, items: [Item]) {
 
 pub fn Quark.icon_grid(q: Quark, mut v: ui.View<Msg>, key: str, items: [Item], labels: bool, ink_rgb: u32) {
     let cols = std.num.clamp(q.prefs.int("gridColumnCount"), 1, 12).to_u64()
-    let size = std.num.clamp(q.prefs.num("gridIconSize"), 24.0, 96.0).to_f32()
+    let size = q.grid_icon()
     let press = v.style(ui.Style { radius: q.theme.shape_m, pressed_bg: .Some(color(q.theme.on_surface, 0.12)) })
     let text = v.style(ui.Style { color: .Some(color(ink_rgb, 1.0)), font: ui.Font { align: .Center, line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) } })
     v.col(key, ui.Box { gap: 4.0 }) { mut v =>

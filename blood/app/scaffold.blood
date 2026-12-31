@@ -334,14 +334,14 @@ pub fn Quark.scaffold_shown(mut q: Quark, w: ui.Scene<Msg>) -> bool {
     let (y, most): (f32, f32) = if id.bits == 0 { (0.0, 0.0) } else { (w.scroll_of(id), if w.scroll_range_of(id) is .Some(r) { r.most } else { 0.0 }) }
     let moved = y - q.scaffold.scrolled
     q.scaffold.scrolled = y
+    let was_top = q.scaffold.at_top
     q.scaffold.at_top = y <= 1.0
     q.scaffold.at_bottom = y >= most - 1.0
     let away = q.scaffold.bar_away
-    let limit = BAR_H + 24.0 + q.edges.top
     if q.prefs.flag("searchBarFixed") || q.scaffold.at_top { q.scaffold.bar_away = 0.0 }
-    else if std.f32.abs(moved) < q.height { q.scaffold.bar_away = std.num.clamp(away + moved, 0.0, limit) }
+    else if std.f32.abs(moved) < q.height { q.scaffold.bar_away = std.num.clamp(away + moved, 0.0, BAR_H) }
     q.send_look()
-    q.scaffold.bar_away != away
+    q.scaffold.bar_away != away || q.scaffold.at_top != was_top
 }
 
 fn Quark.send_look(mut q: Quark) {
@@ -452,7 +452,7 @@ fn Quark.home_draw(q: Quark, mut v: ui.View<Msg>) {
                 q.widgets_draw(mut v, 0)
             }
         }
-        q.scaffold.home_scroll.set(v.last_id().bits)
+        q.scaffold.home_scroll.set(v.scope_id().child("s").bits)
         return
     }
     q.scaffold.home_scroll.set(0)
@@ -479,7 +479,7 @@ fn Quark.search_draw(q: Quark, mut v: ui.View<Msg>) {
             }
         }
     }
-    q.scaffold.page_scroll.set(v.last_id().bits)
+    q.scaffold.page_scroll.set(v.scope_id().child("s").bits)
 }
 
 fn Quark.widget_page_draw(q: Quark, mut v: ui.View<Msg>) {
@@ -488,7 +488,7 @@ fn Quark.widget_page_draw(q: Quark, mut v: ui.View<Msg>) {
             v.col("in", ui.Box { gap: 8.0, max_w: 916.0, min_h: q.height, pad: q.page_pad(!q.bar_hidden()) }) { mut v => q.widgets_draw(mut v, q.scaffold.widget_page) }
         }
     }
-    q.scaffold.page_scroll.set(v.last_id().bits)
+    q.scaffold.page_scroll.set(v.scope_id().child("s${q.scaffold.widget_page}").bits)
 }
 
 /// The symbol of the action a swipe is about to run, filling up as it gets there.
@@ -509,6 +509,7 @@ fn Quark.action_hint(q: Quark, mut v: ui.View<Msg>) {
 }
 
 fn Quark.bar_draw(q: Quark, mut v: ui.View<Msg>) {
+    if q.scaffold.bar_away >= BAR_H { return }
     let t = q.theme
     let style = q.prefs.text("searchBarStyle")
     let open = q.page == .Search
@@ -520,7 +521,7 @@ fn Quark.bar_draw(q: Quark, mut v: ui.View<Msg>) {
     let ink_rgb = if !clear { t.on_surface } else if dark_ink { 0x1C1B1Fu32 } else { 0xFFFFFFu32 }
     let low = q.prefs.flag("searchBarBottom")
     v.col("bar", ui.Box { align: .Center, justify: if low { .End } else { .Start }, pad: ui.Insets { left: 8.0 + q.edges.left, right: 8.0 + q.edges.right, top: q.edges.top + 8.0 - if low { 0.0 } else { q.scaffold.bar_away }, bottom: q.edges.bottom + q.filter_room() + 8.0 - if low { q.scaffold.bar_away } else { 0.0 } }, ..ui.Box.fill() }) { mut v =>
-        let card = v.style(ui.Style { bg: .Some(color(t.surface_container_high, if clear { 0.0 } else { 1.0 })), radius: t.shape_m, clip_children: true, shadow_blur: if !clear && !q.scaffold.at_top { 8.0 } else { 0.0 }, shadow_dy: 2.0, shadow_alpha: if !clear && !q.scaffold.at_top { 0.3 } else { 0.0 }, opacity: if style == "Hidden" { q.scaffold.at } else { 1.0 } })
+        let card = v.style(ui.Style { bg: .Some(color(t.surface_container_high, if clear { 0.0 } else { 1.0 })), radius: t.shape_m, clip_children: true, shadow_blur: if !clear && !q.scaffold.at_top { 8.0 } else { 0.0 }, shadow_dy: 2.0, shadow_alpha: if !clear && !q.scaffold.at_top { 0.3 } else { 0.0 }, opacity: (if style == "Hidden" { q.scaffold.at } else { 1.0 }) * (1.0 - q.scaffold.bar_away / BAR_H), group_opacity: q.scaffold.bar_away > 0.0 })
         v.col("card", ui.Box { max_w: 900.0, style: card }) { mut v =>
             if open && low { q.actions_draw(mut v) }
             v.row("row", ui.Box { h: .Fixed(BAR_H), align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
@@ -595,4 +596,23 @@ test "swipes open pages and the opposite way closes them" {
     let _ = q.scaffold_scroll(5, 0, 0.0, 0.0, 0.0, 0.0)
     while q.scaffold_tick(q.scaffold.now + 8_000_000) {}
     assert q.page == .Home
+}
+
+test "the drawer's own scroll is watched, so only its top closes it" {
+    let q = Quark { width: 400.0, height: 800.0, page: .Search }
+    q.loaded = true
+    q.scaffold.over = .Search
+    q.scaffold.swipe = .Up
+    q.scaffold.at = 1.0
+    for i in 0..200 {
+        let key = "app://a$i:A"
+        q.items.apps.push(App { norm: fold("a"), latin: fold("a"), profile: 0, pkg: "a$i", user: "", version: "", system: false, suspended: false, item: Item { icon: "icon:$key", key, kind: .App, domain: "app", data: "", label: "A" } })
+    }
+    let w = ui.Scene.open<Msg>(4096, 400.0, 800.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step(q, mut shell, ui.OutlineText {})
+    let id = ui.Id { bits: q.scaffold.page_scroll.get() }
+    if w.scroll_range_of(id) is .Some(r) { assert r.most > 800.0 } else { assert false }
+    let _ = q.scaffold_shown(w)
+    assert q.scaffold.at_top && !q.scaffold.at_bottom
 }

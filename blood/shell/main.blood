@@ -7,8 +7,8 @@ extern service Bridge {
     fn call(code: u32, data: [u8]) = "quark_call"
 }
 
-/// Pictures over this many bytes push out the ones drawn longest ago.
-const PICTURE_BUDGET: u64 = 24 * 1024 * 1024
+/// What Blood's Android host keeps (ANDROID_IMAGE_BYTES); it refuses pictures beyond that.
+const PICTURE_BUDGET: u64 = 16 * 1024 * 1024
 
 /// How long a finger rests before it is a long press, as on Android.
 const HOLD_NS: u64 = 400_000_000
@@ -18,7 +18,8 @@ struct Host {
     app: quark.Quark
     ready: bool = false
     asked: Set<str> = Set.new()
-    picture_bytes: u64 = 0
+    /// The first drawer picture when they were last asked for; it changes with the apps and the icon settings.
+    warmed: str = ""
     /// Where and when the finger went down, until it moves or lifts.
     finger: Option<ui.engine.HostEvent> = .None
 }
@@ -37,31 +38,45 @@ fn Host.add_picture(mut h: Host, handle: u64, mut r: quark.Reader) needs { ui.Wi
     let (w, height) = (r.u32().to_u64(), r.u32().to_u64())
     let px = r.blob()
     let old: u64 = 0
-    if h.app.pictures.remove(key) is .Some(p) { old = p.id.raw.to_u64(); h.picture_bytes -= p.bytes }
+    if h.app.pictures.remove(key) is .Some(p) { old = p.id.raw.to_u64() }
     let _ = h.asked.remove(key)
     let id = ui.ImageId.none()
     if w > 0 && height > 0 && px.len() == w * height * 4 {
-        while h.picture_bytes + px.len() > PICTURE_BUDGET { if !h.drop_oldest(handle) { break } }
-        id = ui.ImageId { raw: ui.WindowHost.image(handle, old, px.view_of(), w, height).to_u32() }
+        let raw = ui.WindowHost.image(handle, old, px.view_of(), w, height)
+        // Full: the pictures drawn longest ago make room.
+        while raw == 0 && h.drop_oldest(handle) { raw = ui.WindowHost.image(handle, old, px.view_of(), w, height) }
+        id = ui.ImageId { raw: raw.to_u32() }
     }
     let size: u64 = if id.is_none() { 0 } else { px.len() }
-    h.picture_bytes += size
     h.app.pictures.insert(move key, quark.Picture { id, bytes: size, used: std.cell.Cell.new(h.surface.inner.window.now_ns) })
 }
 
-/// Forgets the picture drawn longest ago, unless even that one is on screen.
+/// Whether a node was last shown on the screen or a quarter of one beside it. Much more
+/// would not fit the budget at the largest icon size, and the pictures would push each other out forever.
+fn Host.near(h: Host, node: u64) -> bool {
+    if node >= h.surface.inner.window.slab.shown.presented.len() { return true }
+    let r = h.surface.inner.window.slab.shown.presented[node]
+    let (dx, dy) = (h.app.width * 0.25, h.app.height * 0.25)
+    r.y <= h.app.height + dy && r.y + r.h >= 0.0 - dy && r.x <= h.app.width + dx && r.x + r.w >= 0.0 - dx
+}
+
+/// Forgets the picture drawn longest ago that is not near the screen; false if there is none.
 fn Host.drop_oldest(mut h: Host, handle: u64) -> bool needs { ui.WindowHost } {
-    let (oldest, found) = (h.surface.inner.window.now_ns, "")
+    let shown: Set<u32> = Set.new()
+    for i in 0..h.surface.inner.window.slab.v.decl.images.len() {
+        let at = h.surface.inner.window.slab.v.decl.images[i]
+        if h.near(at.node.to_u64()) { let _ = shown.insert(at.image.raw) }
+    }
+    let (oldest, found) = (h.surface.inner.window.now_ns + 1, "")
     for key in h.app.pictures.keys_view() {
         if h.app.pictures.get_view(key) is .Some(p) {
             let used = std.cell.Cell.get(p.used)
-            if p.bytes > 0 && used < oldest { oldest = used; found = key.clone() }
+            if p.bytes > 0 && used < oldest && !shown.contains(p.id.raw) { oldest = used; found = key.clone() }
         }
     }
     if found.is_empty() { return false }
     if h.app.pictures.remove(found) is .Some(p) {
         let _ = ui.WindowHost.release_image(handle, p.id.raw.to_u64())
-        h.picture_bytes -= p.bytes
     }
     true
 }
@@ -70,19 +85,30 @@ fn Host.drop_oldest(mut h: Host, handle: u64) -> bool needs { ui.WindowHost } {
 fn Host.request_pictures(mut h: Host) needs { Bridge } {
     std.cell.Cell.set(h.app.wants_pictures, false)
     let b = std.bytes.Bytes.new()
-    let (bottom, right) = (h.app.height * 1.5, h.app.width * 1.5)
     for i in 0..h.surface.inner.window.slab.v.decl.len() {
         let len = h.surface.inner.window.slab.v.decl.text_len[i].to_u64()
         if len < 2 { continue }
         let at = h.surface.inner.window.slab.v.decl.text_at[i].to_u64()
         if h.surface.inner.window.slab.v.decl.bytes[at] != 1 { continue }
-        if i < h.surface.inner.window.slab.shown.presented.len() {
-            let r = h.surface.inner.window.slab.shown.presented[i]
-            if r.y > bottom || r.y + r.h < 0.0 - h.app.height * 0.5 || r.x > right || r.x + r.w < 0.0 - h.app.width * 0.5 { continue }
-        }
+        // Scrolling may bring the others closer without drawing the page again.
+        if !h.near(i) { std.cell.Cell.set(h.app.wants_pictures, true); continue }
         let key = std.text.from_utf8(h.surface.inner.window.slab.v.decl.bytes.slice(at + 1, at + len)) catch { std.Malformed => "" }
         if key.is_empty() || !h.asked.insert(key.clone()) { continue }
         quark.put_text(mut b, key)
+    }
+    if !b.is_empty() { Bridge.call(quark.OUT_IMAGE, b.view_of()) }
+}
+
+/// Asks for the drawer's icons while home is showing, so that they are there when it opens.
+fn Host.warm_drawer(mut h: Host) needs { Bridge } {
+    let first = h.app.drawer_pictures(1)
+    if first.is_empty() || first[0] == h.warmed { return }
+    h.warmed = first[0].clone()
+    // At three pixels a point, these fill at most three quarters of the budget.
+    let side = (h.app.grid_icon() * 3.0).to_u64()
+    let b = std.bytes.Bytes.new()
+    for key in h.app.drawer_pictures(PICTURE_BUDGET * 3 / 4 / (side * side * 4)) {
+        if h.app.pictures.get_view(key) is .None && h.asked.insert(key.clone()) { quark.put_text(mut b, key) }
     }
     if !b.is_empty() { Bridge.call(quark.OUT_IMAGE, b.view_of()) }
 }
@@ -181,6 +207,7 @@ fn Host.event(mut h: Host, handle: u64, ev: ui.engine.HostEvent, reduced: bool, 
         h.surface.show(handle)
         if h.app.scaffold_shown(h.surface.inner.window) { h.surface.inner.window.invalidate() }
         if std.cell.Cell.get(h.app.wants_pictures) { h.request_pictures() }
+        h.warm_drawer()
     } else if h.field_name(now) is .Some(_) { editing = 1 }
     for c in std.mem.take(mut h.app.out) { Bridge.call(c.code, c.data.view_of()) }
     let flags = h.surface.view_requests(handle, editing, false) | kept
