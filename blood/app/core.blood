@@ -1,0 +1,390 @@
+/// The state every feature shares, and the services Java provides: files, HTTP, images, strings, opening things.
+///
+/// Each feature lives in its own file and owns a state struct, a message enum and these functions, which this
+/// file calls: `<name>_load` (saved files are in `q.files`), `<name>_on`, `<name>_receive` (messages from its
+/// Java half), `<name>_http` (replies to `q.http("<name>:...")`), and `<name>_query` for the ones that search.
+namespace quark
+
+/// A message for Java. The hundreds digit of `code` picks the Java feature that handles it.
+pub struct Call { pub code: u32, pub data: std.bytes.Bytes }
+
+// Codes both ways: 0 core, 100 scaffold, 200 items, 300 local, 400 online, 500 tools, 600 widgets, 700 weather, 800 settings.
+pub const OUT_READY: u32 = 1
+pub const OUT_OPEN: u32 = 2
+pub const OUT_SAVE: u32 = 3
+pub const OUT_HTTP: u32 = 4
+pub const OUT_IMAGE: u32 = 5
+pub const OUT_INTENT: u32 = 6
+pub const OUT_TOAST: u32 = 7
+pub const OUT_PERMISSION: u32 = 8
+
+pub const IN_FILES: u32 = 1
+pub const IN_STRINGS: u32 = 2
+pub const IN_HTTP: u32 = 3
+/// Handled by the shell, which owns the renderer.
+pub const IN_IMAGE: u32 = 4
+pub const IN_SYSTEM: u32 = 5
+pub const IN_HOME: u32 = 7
+
+@derive(Eq, Copy, Show)
+pub enum Page { Home, Search, Widgets, Settings }
+
+@derive(Eq, Copy, Show)
+pub enum Kind { App, Shortcut, Contact, Event, File, Article, Website, Place, Track, Calculator, Unit, Action, Setting, Tag }
+
+/// Anything a search finds and favorites can keep. `key`, `domain` and `data` are the old app's
+/// `SavableSearchable.key`, serializer type prefix and serialized JSON, so old backups keep working.
+pub struct Item {
+    pub key: str
+    pub kind: Kind
+    pub domain: str
+    pub data: str = ""
+    pub label: str
+    pub sub: str = ""
+    /// Image key, see `Quark.image`.
+    pub icon: str = ""
+    /// Match quality from 0 to 1, before the user's launch history is mixed in.
+    pub score: f32 = 0.0
+}
+
+/// One uploaded picture and when it was last drawn.
+pub struct Picture { pub id: ui.ImageId, pub bytes: u64, pub used: std.cell.Cell<u64> }
+
+/// What the phone reports, sent at start and on every change (`IN_SYSTEM`).
+pub struct System {
+    pub now_ms: i64 = 0
+    pub zone_offset_s: i32 = 0
+    pub locale: str = "en-US"
+    pub hour24: bool = true
+    pub dark: bool = true
+    pub imperial: bool = false
+    pub wallpaper_is_light: bool = false
+    /// Android's dynamic color palette: accent1, accent2, accent3, neutral1, neutral2 with 13 tones each (0xAARRGGBB).
+    pub palette: Vec<u32> = []
+    /// Granted permission groups: "contacts", "calendar", "location", "files", "notifications", "shortcuts", "tasks", "call".
+    pub granted: Vec<str> = []
+}
+
+/// A text field. Drawing it with `Quark.field` records the identity events arrive under.
+pub struct Field { pub id: std.cell.Cell<u64>, pub edit: ui.android.Editor }
+
+pub struct Quark {
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+    pub edges: ui.android.Insets = ui.android.Insets.zero()
+    pub page: Page = .Home
+    pub prefs: Prefs = Prefs.new()
+    pub theme: Theme = Theme {}
+    pub system: System = System {}
+    pub strings: Map<str, str> = Map.new()
+    pub pictures: Map<str, Picture> = Map.new()
+    pub wants_pictures: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    /// Saved files, filled only while features load.
+    pub files: Map<str, str> = Map.new()
+    pub loaded: bool = false
+    /// Text fields by name. "query" is the search field; other names start with their feature: "settings:url".
+    pub fields: Map<str, Field> = Map.new()
+    /// The field to focus after this event ("" to close the keyboard), see `Quark.focus`.
+    pub focus_next: Option<str> = .None
+    pub out: Vec<Call> = []
+    /// Search results by kind, replaced by each `_query` as they arrive.
+    pub results: Map<str, Vec<Item>> = Map.new()
+
+    pub scaffold: Scaffold = Scaffold {}
+    pub items: Items = Items {}
+    pub local: Local = Local {}
+    pub online: Online = Online {}
+    pub tools: Tools = Tools {}
+    pub widgets: Widgets = Widgets {}
+    pub weather: Weather = Weather {}
+    pub settings: Settings = Settings {}
+    pub themes: Themes = Themes {}
+    pub backup: Backup = Backup {}
+}
+
+pub enum Msg {
+    Go(Page)
+    Open { key: str, data: str }
+    Scaffold(ScaffoldMsg)
+    Items(ItemsMsg)
+    Local(LocalMsg)
+    Online(OnlineMsg)
+    Tools(ToolsMsg)
+    Widgets(WidgetsMsg)
+    Weather(WeatherMsg)
+    Settings(SettingsMsg)
+    Themes(ThemesMsg)
+    Backup(BackupMsg)
+}
+
+pub fn draw(q: Quark, mut v: ui.View<Msg>) { q.scaffold_draw(mut v) }
+
+pub fn on(mut q: Quark, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Go(page) => q.go(page)
+        .Open { key, data } => q.open(key, data)
+        .Scaffold(m) => q.scaffold_on(move m, mut cmds)
+        .Items(m) => q.items_on(move m, mut cmds)
+        .Local(m) => q.local_on(move m, mut cmds)
+        .Online(m) => q.online_on(move m, mut cmds)
+        .Tools(m) => q.tools_on(move m, mut cmds)
+        .Widgets(m) => q.widgets_on(move m, mut cmds)
+        .Weather(m) => q.weather_on(move m, mut cmds)
+        .Settings(m) => q.settings_on(move m, mut cmds)
+        .Themes(m) => q.themes_on(move m, mut cmds)
+        .Backup(m) => q.backup_on(move m, mut cmds)
+    }
+}
+
+impl ui.App<Msg> for Quark {
+    fn draw(q: Quark, mut v: ui.View<Msg>) { quark.draw(q, mut v) }
+    fn on(mut q: Quark, msg: Msg, mut cmds: ui.Cmds<Msg>) { quark.on(mut q, msg.clone(), mut cmds) }
+}
+
+pub fn Quark.go(mut q: Quark, page: Page) { q.page = page }
+
+/// A message from Java (everything but pictures).
+pub fn Quark.receive(mut q: Quark, code: u32, mut r: Reader) {
+    if code == IN_FILES {
+        while r.more() { let name = r.text(); let text = r.text(); q.files.insert(move name, move text) }
+        q.load()
+    } else if code == IN_STRINGS {
+        q.strings.clear()
+        while r.more() { let name = r.text(); let text = r.text(); q.strings.insert(move name, move text) }
+    } else if code == IN_HTTP {
+        let tag = r.text()
+        let status = r.u32()
+        let body = r.blob()
+        if tag.starts_with("local:") { q.local_http(tag, status, body) }
+        else if tag.starts_with("online:") { q.online_http(tag, status, body) }
+        else if tag.starts_with("tools:") { q.tools_http(tag, status, body) }
+        else if tag.starts_with("weather:") { q.weather_http(tag, status, body) }
+        else if tag.starts_with("settings:") { q.settings_http(tag, status, body) }
+    } else if code == IN_SYSTEM {
+        q.system.now_ms = r.i64()
+        q.system.zone_offset_s = r.u32().to_i32()
+        q.system.locale = r.text()
+        let flags = r.u32()
+        q.system.hour24 = (flags & 1) != 0
+        q.system.dark = (flags & 2) != 0
+        q.system.imperial = (flags & 4) != 0
+        q.system.wallpaper_is_light = (flags & 8) != 0
+        q.system.palette = []
+        for _ in 0..r.u32() { q.system.palette.push(r.u32()) }
+        q.system.granted = []
+        for _ in 0..r.u32() { q.system.granted.push(r.text()) }
+        if q.loaded { q.themes_apply() }
+    } else {
+        match code / 100 {
+            0 | 1 => q.scaffold_receive(code, mut r)
+            2 => q.items_receive(code, mut r)
+            3 => q.local_receive(code, mut r)
+            4 => q.online_receive(code, mut r)
+            5 => q.tools_receive(code, mut r)
+            6 => q.widgets_receive(code, mut r)
+            7 => q.weather_receive(code, mut r)
+            8 => q.settings_receive(code, mut r)
+            _ => {}
+        }
+    }
+}
+
+/// Reads everything saved. Also run after restoring a backup.
+pub fn Quark.load(mut q: Quark) {
+    q.prefs = Prefs.new()
+    if q.files.lookup("settings.json") is .Some(text) { q.prefs.merge(text) }
+    q.themes_load()
+    q.themes_apply()
+    q.items_load()
+    q.scaffold_load()
+    q.local_load()
+    q.online_load()
+    q.tools_load()
+    q.widgets_load()
+    q.weather_load()
+    q.settings_load()
+    q.files.clear()
+    q.loaded = true
+}
+
+/// The search text changed: every source starts over. Each fills `q.results` now or when its answer arrives.
+pub fn Quark.search(mut q: Quark) {
+    let text = q.typed("query").trim()
+    q.results.clear()
+    q.items_query(text)
+    q.local_query(text)
+    q.tools_query(text)
+    q.online_query(text)
+}
+
+/// What is typed in a field.
+pub fn Quark.typed(q: Quark, name: str) -> str {
+    if q.fields.get_view(name) is .Some(f) { f.edit.value.clone() } else { "" }
+}
+
+/// Sets a field's text, creating the field on first use.
+pub fn Quark.type_in(mut q: Quark, name: str, text: str) {
+    let f = if q.fields.remove(name) is .Some(old) { move old } else { Field { id: std.cell.Cell.new(0), edit: ui.android.Editor { height: 48.0, size: 16.0 } } }
+    f.edit.set(text.clone(), text.len(), text.len())
+    q.fields.insert(name.clone(), move f)
+}
+
+/// Creates or reconfigures a field: multi-line fields use `.Message`.
+pub fn Quark.set_field(mut q: Quark, name: str, move edit: ui.android.Editor) {
+    q.fields.insert(name.clone(), Field { id: std.cell.Cell.new(0), edit: move edit })
+}
+
+pub fn Quark.focus(mut q: Quark, name: str) { q.focus_next = .Some(name.clone()) }
+
+/// Draws a field made earlier with `type_in` or `set_field`.
+pub fn Quark.field(q: Quark, mut v: ui.View<Msg>, name: str, label: str, style: ui.Style) {
+    if q.fields.get_view(name) is .Some(f) {
+        f.edit.declare(mut v, name, label, style)
+        std.cell.Cell.set(f.id, v.last_id().bits)
+    }
+}
+
+/// The text of a field other than the search field changed.
+pub fn Quark.edited(mut q: Quark, name: str) {
+    if name == "query" { q.search() }
+    else if name.starts_with("items:") { q.items_edited(name) }
+    else if name.starts_with("widgets:") { q.widgets_edited(name) }
+    else if name.starts_with("settings:") { q.settings_edited(name) }
+    else if name.starts_with("themes:") { q.themes_edited(name) }
+    else if name.starts_with("tools:") { q.tools_edited(name) }
+}
+
+/// The keyboard's action key was pressed in a field.
+pub fn Quark.submitted(mut q: Quark, name: str) {
+    if name == "query" { q.scaffold_submit() } else { q.focus("") }
+}
+
+pub fn Quark.call(mut q: Quark, code: u32, move data: std.bytes.Bytes) { q.out.push(Call { code, data: move data }) }
+
+/// Opens an item the way the old app's `launch` did. Java picks the handler by the key's scheme.
+pub fn Quark.open(mut q: Quark, key: str, data: str) {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, key)
+    put_text(mut b, data)
+    q.call(OUT_OPEN, move b)
+}
+
+/// Starts an activity: action, URI ("" for none), then extras as `name=value` lines.
+pub fn Quark.intent(mut q: Quark, action: str, uri: str, extras: str) {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, action)
+    put_text(mut b, uri)
+    put_text(mut b, extras)
+    q.call(OUT_INTENT, move b)
+}
+
+pub fn Quark.toast(mut q: Quark, text: str) {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, text)
+    q.call(OUT_TOAST, move b)
+}
+
+/// Asks for a permission group named in `System.granted`; the answer is a new `IN_SYSTEM`.
+pub fn Quark.ask(mut q: Quark, group: str) {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, group)
+    q.call(OUT_PERMISSION, move b)
+}
+
+pub fn Quark.can(q: Quark, group: str) -> bool { q.system.granted.contains(group) }
+
+/// Writes a private file; it comes back in `q.files` at the next start.
+pub fn Quark.save(mut q: Quark, name: str, text: str) {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, name)
+    put_text(mut b, text)
+    q.call(OUT_SAVE, move b)
+}
+
+pub fn Quark.save_prefs(mut q: Quark) { let text = q.prefs.to_json(); q.save("settings.json", text) }
+
+/// Requests a URL. The reply goes to `<feature>_http` where `tag` starts with "<feature>:"; status 0 means no answer.
+/// `headers` are `name: value` lines. A request with the same tag replaces one still waiting.
+pub fn Quark.http(mut q: Quark, tag: str, method: str, url: str, headers: str, body: str) {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, tag)
+    put_text(mut b, method)
+    put_text(mut b, url)
+    put_text(mut b, headers)
+    put_text(mut b, body)
+    q.call(OUT_HTTP, move b)
+}
+
+/// The text for one of the old app's string names, in the phone's language.
+pub fn Quark.t(q: Quark, name: str) -> str { q.strings.lookup(name) ?? name.clone() }
+
+/// Like `t`, with `%1$s`, `%2$d`, `%s` and so on filled in.
+pub fn Quark.tf(q: Quark, name: str, args: [str]) -> str {
+    let s = q.t(name)
+    let out = ""
+    let (i, next): (u64, u64) = (0, 0)
+    while i < s.len() {
+        if s.byte(i) != '%' || i + 1 >= s.len() {
+            let from = i
+            i += 1
+            while i < s.len() && s.byte(i) != '%' { i += 1 }
+            out.push(s[from..i])
+            continue
+        }
+        if s.byte(i + 1) == '%' { out.push("%"); i += 2; continue }
+        let at = i + 1
+        let n: u64 = 0
+        while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' { n = n * 10 + (s.byte(at) - '0').to_u64(); at += 1 }
+        let ix = next
+        if at < s.len() && s.byte(at) == '$' { ix = if n > 0 { n - 1 } else { 0 }; at += 1 } else { next += 1 }
+        while at < s.len() && !(s.byte(at) >= 'a' && s.byte(at) <= 'z') { at += 1 }
+        if ix < args.len() { out.push(args[ix]) }
+        i = at + 1
+    }
+    out
+}
+
+/// Text that marks a node whose picture is missing; the shell finds these and asks Java for them.
+pub const PICTURE_MARK: str = "\u{1}"
+
+/// Draws a picture by key. Keys: `icon:<item key>` (app and item icons), `res:<drawable name>#RRGGBB` (the old
+/// app's vector icons, tinted), `url:<https address>`, `contact:<uri>`, `file:<uri>` (thumbnails), or a scheme a
+/// feature's Java half adds. Until it has loaded the space stays empty.
+pub fn Quark.image(q: Quark, mut v: ui.View<Msg>, name: str, key: str, w: f32, h: f32, radius: f32) {
+    let sized = "$key@${w.to_u32()}x${h.to_u32()}"
+    let size = ui.Size { w, h }
+    if q.pictures.get_view(sized) is .Some(p) {
+        std.cell.Cell.set(p.used, v.now_ns)
+        if !p.id.is_none() {
+            let st = v.style(ui.Style { radius })
+            v.image_styled(name, size, p.id, st)
+            return
+        }
+        v.rect(name, ui.Box.fixed(w, h))
+        return
+    }
+    std.cell.Cell.set(q.wants_pictures, true)
+    let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), font: ui.Font.sized(1.0, 0) })
+    v.text_box(name, "$PICTURE_MARK$sized", .Fixed(w), .Fixed(h), hidden)
+}
+
+/// One of the old app's vector icons (`R.drawable.<res>`) in a color.
+pub fn Quark.icon(q: Quark, mut v: ui.View<Msg>, name: str, res: str, size: f32, color: u32) {
+    q.image(mut v, name, "res:$res#${hex6(color)}", size, size, 0.0)
+}
+
+pub fn hex6(color: u32) -> str {
+    let out = ""
+    for i in 0..6u32 { let d = (color >> (20 - i * 4) & 15).to_u64(); out.push("0123456789abcdef"[d..d + 1]) }
+    out
+}
+
+test "arguments fill numbered and plain placeholders" {
+    let q = Quark {}
+    q.strings.insert("a", "%1$$s of %2$$d, 100%%")
+    q.strings.insert("b", "%s and %s")
+    assert q.tf("a", ["3", "7"]) == "3 of 7, 100%"
+    assert q.tf("b", ["x", "y"]) == "x and y"
+    assert q.t("missing") == "missing"
+    assert hex6(0xFF12ABu32) == "ff12ab"
+}

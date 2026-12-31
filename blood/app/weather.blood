@@ -1,0 +1,12 @@
+/// Weather providers, forecasts and the weather widget.
+namespace quark
+
+pub struct Weather { stub: bool = false }
+
+@derive(Eq)
+pub enum WeatherMsg { None }
+
+pub fn Quark.weather_on(mut q: Quark, move m: WeatherMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.weather.stub = true }
+pub fn Quark.weather_load(mut q: Quark) { q.weather.stub = false }
+pub fn Quark.weather_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.weather.stub = false }
+pub fn Quark.weather_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.weather.stub = false }

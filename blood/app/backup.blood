@@ -1,0 +1,9 @@
+/// Backup and restore in the old app's format.
+namespace quark
+
+pub struct Backup { stub: bool = false }
+
+@derive(Eq)
+pub enum BackupMsg { None }
+
+pub fn Quark.backup_on(mut q: Quark, move m: BackupMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.backup.stub = true }

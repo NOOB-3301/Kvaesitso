@@ -1,0 +1,13 @@
+/// Search on the internet: Wikipedia, websites, places, music.
+namespace quark
+
+pub struct Online { stub: bool = false }
+
+@derive(Eq)
+pub enum OnlineMsg { None }
+
+pub fn Quark.online_on(mut q: Quark, move m: OnlineMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.online.stub = true }
+pub fn Quark.online_load(mut q: Quark) { q.online.stub = false }
+pub fn Quark.online_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.online.stub = false }
+pub fn Quark.online_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.online.stub = false }
+pub fn Quark.online_query(mut q: Quark, _text: str) { q.online.stub = false }

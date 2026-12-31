@@ -1,0 +1,13 @@
+/// Search on the phone: contacts, calendar, files, cloud files, plugins; ranking and filters.
+namespace quark
+
+pub struct Local { stub: bool = false }
+
+@derive(Eq)
+pub enum LocalMsg { None }
+
+pub fn Quark.local_on(mut q: Quark, move m: LocalMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.local.stub = true }
+pub fn Quark.local_load(mut q: Quark) { q.local.stub = false }
+pub fn Quark.local_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.local.stub = false }
+pub fn Quark.local_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.local.stub = false }
+pub fn Quark.local_query(mut q: Quark, _text: str) { q.local.stub = false }

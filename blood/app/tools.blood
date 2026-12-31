@@ -1,0 +1,14 @@
+/// Calculator, unit and currency converter, quick actions, Android settings search.
+namespace quark
+
+pub struct Tools { stub: bool = false }
+
+@derive(Eq)
+pub enum ToolsMsg { None }
+
+pub fn Quark.tools_on(mut q: Quark, move m: ToolsMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.tools.stub = true }
+pub fn Quark.tools_load(mut q: Quark) { q.tools.stub = false }
+pub fn Quark.tools_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.tools.stub = false }
+pub fn Quark.tools_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.tools.stub = false }
+pub fn Quark.tools_query(mut q: Quark, _text: str) { q.tools.stub = false }
+pub fn Quark.tools_edited(mut q: Quark, _name: str) { q.tools.stub = false }

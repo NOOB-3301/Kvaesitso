@@ -1,0 +1,75 @@
+/// Material 3 color roles, corner sizes and text styles used by every screen. `themes.blood` fills them in.
+namespace quark
+
+/// Colors are 0xRRGGBB. The defaults are the dark scheme.
+@derive(Copy)
+pub struct Theme {
+    pub dark: bool = true
+    pub primary: u32 = 0xD0BCFFu32
+    pub on_primary: u32 = 0x381E72u32
+    pub primary_container: u32 = 0x4F378Bu32
+    pub on_primary_container: u32 = 0xEADDFFu32
+    pub secondary: u32 = 0xCCC2DCu32
+    pub on_secondary: u32 = 0x332D41u32
+    pub secondary_container: u32 = 0x4A4458u32
+    pub on_secondary_container: u32 = 0xE8DEF8u32
+    pub tertiary: u32 = 0xEFB8C8u32
+    pub on_tertiary: u32 = 0x492532u32
+    pub tertiary_container: u32 = 0x633B48u32
+    pub on_tertiary_container: u32 = 0xFFD8E4u32
+    pub error: u32 = 0xF2B8B5u32
+    pub on_error: u32 = 0x601410u32
+    pub error_container: u32 = 0x8C1D18u32
+    pub on_error_container: u32 = 0xF9DEDCu32
+    pub surface: u32 = 0x141218u32
+    pub on_surface: u32 = 0xE6E0E9u32
+    pub on_surface_variant: u32 = 0xCAC4D0u32
+    pub surface_dim: u32 = 0x141218u32
+    pub surface_bright: u32 = 0x3B383Eu32
+    pub surface_container_lowest: u32 = 0x0F0D13u32
+    pub surface_container_low: u32 = 0x1D1B20u32
+    pub surface_container: u32 = 0x211F26u32
+    pub surface_container_high: u32 = 0x2B2930u32
+    pub surface_container_highest: u32 = 0x36343Bu32
+    pub outline: u32 = 0x938F99u32
+    pub outline_variant: u32 = 0x49454Fu32
+    pub inverse_surface: u32 = 0xE6E0E9u32
+    pub inverse_on_surface: u32 = 0x322F35u32
+    pub inverse_primary: u32 = 0x6750A4u32
+    pub shape_xs: f32 = 4.0
+    pub shape_s: f32 = 8.0
+    pub shape_m: f32 = 12.0
+    pub shape_l: f32 = 16.0
+    pub shape_xl: f32 = 28.0
+    /// Opacity of cards over the wallpaper.
+    pub card_alpha: f32 = 1.0
+    pub background_alpha: f32 = 0.85
+    pub border_w: f32 = 0.0
+}
+
+pub fn color(rgb: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(rgb, alpha) }
+
+@derive(Copy, Eq)
+pub enum Type { Display, Headline, Title, TitleSmall, Body, BodySmall, Label, LabelSmall }
+
+/// Size, line height and weight slot: regular or medium.
+fn Type.spec(t: Type) -> (f32, f32, u8) {
+    match t {
+        .Display => (45.0, 52.0, ui.FACE_REGULAR)
+        .Headline => (28.0, 36.0, ui.FACE_REGULAR)
+        .Title => (20.0, 28.0, ui.FACE_REGULAR)
+        .TitleSmall => (16.0, 24.0, FACE_MEDIUM)
+        .Body => (15.0, 22.0, ui.FACE_REGULAR)
+        .BodySmall => (13.0, 18.0, ui.FACE_REGULAR)
+        .Label => (14.0, 20.0, FACE_MEDIUM)
+        .LabelSmall => (12.0, 16.0, FACE_MEDIUM)
+    }
+}
+
+pub const FACE_MEDIUM: u8 = ui.FACE_USER
+pub const FACE_CLOCK: u8 = ui.FACE_USER + 1
+
+pub fn Type.font(t: Type) -> ui.Font {
+    let (size, line, face) = t.spec()
+    ui.Font { line_height: line, ..ui.Font.sized(size, face) }
+}

@@ -1,0 +1,13 @@
+/// Apps, shortcuts, favorites, tags, custom names and icons, badges; item grids, lists and pop-ups.
+namespace quark
+
+pub struct Items { stub: bool = false }
+
+@derive(Eq)
+pub enum ItemsMsg { None }
+
+pub fn Quark.items_on(mut q: Quark, move m: ItemsMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.items.stub = true }
+pub fn Quark.items_load(mut q: Quark) { q.items.stub = false }
+pub fn Quark.items_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.items.stub = false }
+pub fn Quark.items_query(mut q: Quark, _text: str) { q.items.stub = false }
+pub fn Quark.items_edited(mut q: Quark, _name: str) { q.items.stub = false }

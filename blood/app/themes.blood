@@ -1,0 +1,13 @@
+/// Color, shape, transparency and typography schemes.
+namespace quark
+
+pub struct Themes { stub: bool = false }
+
+@derive(Eq)
+pub enum ThemesMsg { None }
+
+pub fn Quark.themes_on(mut q: Quark, move m: ThemesMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.themes.stub = true }
+pub fn Quark.themes_load(mut q: Quark) { q.themes.stub = false }
+/// Works out `q.theme` from the settings and the phone's palette.
+pub fn Quark.themes_apply(mut q: Quark) { q.theme.dark = q.system.dark }
+pub fn Quark.themes_edited(mut q: Quark, _name: str) { q.themes.stub = false }

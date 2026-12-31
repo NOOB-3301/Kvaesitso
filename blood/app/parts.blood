@@ -1,0 +1,105 @@
+/// Controls every screen shares. Text must be passed in already translated.
+namespace quark
+
+pub fn ink<Msg>(mut v: ui.View<Msg>, t: Type, rgb: u32) -> ui.StyleId { v.style(ui.Style { color: .Some(color(rgb, 1.0)), font: t.font() }) }
+
+/// Text that wraps in the width it is given.
+pub fn words(mut v: ui.View<Msg>, key: str, text: str, t: Type, rgb: u32) {
+    let st = ink(mut v, t, rgb)
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+/// One line of text, cut off with an ellipsis.
+pub fn line(mut v: ui.View<Msg>, key: str, text: str, t: Type, rgb: u32) {
+    let (_, h, _) = t.spec()
+    let st = ink(mut v, t, rgb)
+    v.text_box(key, text, .Fill, .Fixed(h), st)
+}
+
+/// The background of cards and sheets.
+pub fn Quark.card_style(q: Quark, mut v: ui.View<Msg>, radius: f32) -> ui.StyleId {
+    let t = q.theme
+    v.style(ui.Style {
+        bg: .Some(color(t.surface_container, t.card_alpha)), radius, clip_children: true
+        border_w: t.border_w, border: .Some(color(t.outline_variant, 1.0))
+    })
+}
+
+pub fn Quark.card(q: Quark, mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let style = q.card_style(mut v, q.theme.shape_m)
+    v.col(key, ui.Box { style }) { mut v => body(mut v) }
+}
+
+@derive(Copy, Eq)
+pub enum Tone { Filled, Tonal, Text, Danger }
+
+pub fn Quark.button(q: Quark, mut v: ui.View<Msg>, key: str, label: str, tone: Tone, move msg: Msg) {
+    let t = q.theme
+    let (bg, fg): (Option<ui.Color>, u32) = match tone {
+        .Filled => (.Some(color(t.primary, 1.0)), t.on_primary)
+        .Tonal => (.Some(color(t.secondary_container, 1.0)), t.on_secondary_container)
+        .Text => (.Some(ui.Color.clear()), t.primary)
+        .Danger => (.Some(color(t.error_container, 1.0)), t.on_error_container)
+    }
+    let style = v.style(ui.Style { bg, pressed_bg: .Some(color(fg, 0.2)), color: .Some(color(fg, 1.0)), font: Type.font(.Label), radius: 20.0, pad: ui.Insets.xy(18.0, 0.0) })
+    v.button_box(key, label, .Hug, .Fixed(40.0), style, move msg)
+}
+
+/// A round 48-point button with one of the old app's icons. `label` is what a screen reader says.
+pub fn Quark.icon_button(q: Quark, mut v: ui.View<Msg>, key: str, res: str, label: str, rgb: u32, move msg: Msg) {
+    let style = v.style(ui.Style { radius: 24.0, pressed_bg: .Some(color(rgb, 0.14)) })
+    v.col(key, ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, style }) { mut v => q.icon(mut v, "i", res, 24.0, rgb) }
+    v.on_click(move msg)
+    v.describe_label(label)
+}
+
+/// A selectable chip; `res` may be "".
+pub fn Quark.chip(q: Quark, mut v: ui.View<Msg>, key: str, res: str, label: str, on: bool, move msg: Msg) {
+    let t = q.theme
+    let fg = if on { t.on_secondary_container } else { t.on_surface_variant }
+    let bg = if on { color(t.secondary_container, 1.0) } else { ui.Color.clear() }
+    let style = v.style(ui.Style { bg: .Some(bg), border_w: if on { 0.0 } else { 1.0 }, border: .Some(color(t.outline_variant, 1.0)), radius: q.theme.shape_s, pressed_bg: .Some(color(fg, 0.14)) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style }) { mut v =>
+        if !res.is_empty() { q.icon(mut v, "i", res, 18.0, fg) }
+        let st = ink(mut v, .Label, fg)
+        v.text("t", label, st)
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+}
+
+/// A settings row: icon ("" for none), title, summary ("" for none).
+pub fn Quark.pref_row(q: Quark, mut v: ui.View<Msg>, key: str, res: str, title: str, sub: str, move msg: Msg) {
+    let t = q.theme
+    let style = v.style(ui.Style { pressed_bg: .Some(color(t.on_surface, 0.1)) })
+    v.row(key, ui.Box { min_h: 64.0, gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0), style }) { mut v =>
+        if !res.is_empty() { q.icon(mut v, "i", res, 24.0, t.primary) }
+        v.col("t", ui.Box { gap: 2.0 }) { mut v =>
+            words(mut v, "a", title, .TitleSmall, t.on_surface)
+            if !sub.is_empty() { words(mut v, "b", sub, .BodySmall, t.on_surface_variant) }
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(title)
+}
+
+pub fn Quark.switch_row(q: Quark, mut v: ui.View<Msg>, key: str, res: str, title: str, sub: str, on: bool, move msg: Msg) {
+    let t = q.theme
+    let style = v.style(ui.Style { pressed_bg: .Some(color(t.on_surface, 0.1)) })
+    v.row(key, ui.Box { min_h: 64.0, gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0), style }) { mut v =>
+        if !res.is_empty() { q.icon(mut v, "i", res, 24.0, t.primary) }
+        v.col("t", ui.Box { gap: 2.0 }) { mut v =>
+            words(mut v, "a", title, .TitleSmall, t.on_surface)
+            if !sub.is_empty() { words(mut v, "b", sub, .BodySmall, t.on_surface_variant) }
+        }
+        let track = v.style(ui.Style { bg: .Some(color(if on { t.primary } else { t.surface_container_highest }, 1.0)), border_w: if on { 0.0 } else { 2.0 }, border: .Some(color(t.outline, 1.0)), radius: 16.0 })
+        v.row("s", ui.Box { w: .Fixed(52.0), h: .Fixed(32.0), align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.xy(if on { 4.0 } else { 8.0 }, 0.0), style: track }) { mut v =>
+            let d: f32 = if on { 24.0 } else { 16.0 }
+            let thumb = v.style(ui.Style { bg: .Some(color(if on { t.on_primary } else { t.outline }, 1.0)), radius: d / 2.0 })
+            v.rect("k", ui.Box { style: thumb, ..ui.Box.fixed(d, d) })
+        }
+    }
+    v.on_click(move msg)
+    v.describe_switch(on)
+    v.describe_label(title)
+}

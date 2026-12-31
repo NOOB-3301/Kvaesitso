@@ -1,0 +1,13 @@
+/// Every settings screen.
+namespace quark
+
+pub struct Settings { stub: bool = false }
+
+@derive(Eq)
+pub enum SettingsMsg { None }
+
+pub fn Quark.settings_on(mut q: Quark, move m: SettingsMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.settings.stub = true }
+pub fn Quark.settings_load(mut q: Quark) { q.settings.stub = false }
+pub fn Quark.settings_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.settings.stub = false }
+pub fn Quark.settings_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.settings.stub = false }
+pub fn Quark.settings_edited(mut q: Quark, _name: str) { q.settings.stub = false }

@@ -1,0 +1,28 @@
+/// The launcher's pages, gestures between them, the search bar, system bars and wallpaper effects.
+namespace quark
+
+pub struct Scaffold { stub: bool = false }
+
+@derive(Eq)
+pub enum ScaffoldMsg { None }
+
+pub fn Quark.scaffold_on(mut q: Quark, move m: ScaffoldMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.scaffold.stub = true }
+pub fn Quark.scaffold_load(mut q: Quark) { q.scaffold.stub = false }
+pub fn Quark.scaffold_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.scaffold.stub = false }
+pub fn Quark.scaffold_draw(q: Quark, mut v: ui.View<Msg>) {
+    v.col("home", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(16.0, 80.0) }) { mut v =>
+        q.card(mut v, "c") { mut v =>
+            words(mut v, "w", q.t("app_name"), .Headline, q.theme.on_surface)
+            q.switch_row(mut v, "s", "search_24px", q.t("settings"), q.system.locale, q.page == .Search, .Go(.Search))
+        }
+        q.field(mut v, "query", q.t("search_bar_placeholder"), ui.Style { color: .Some(color(0xFFFFFFu32, 1.0)) })
+    }
+}
+/// Enter in the search field.
+pub fn Quark.scaffold_submit(mut q: Quark) { q.scaffold.stub = false }
+/// Back was pressed or swiped while `scaffold_can_go_back`.
+pub fn Quark.scaffold_back(mut q: Quark) { q.go(.Home) }
+/// Whether Back has something to close; at the home page Android keeps it.
+pub fn Quark.scaffold_can_go_back(q: Quark) -> bool { q.page != .Home }
+/// After every drawn frame: tell Java where hosted widgets are, and what the wallpaper and bars should look like.
+pub fn Quark.scaffold_shown(mut q: Quark, _w: ui.Scene<Msg>) { q.scaffold.stub = false }

@@ -1,0 +1,168 @@
+/// Settings, kept as the old app's `settings.json`: one raw JSON value per name, so names this version does not
+/// know survive and old backups load. Defaults are the old app's.
+namespace quark
+
+pub struct Prefs { raw: Map<str, str> }
+
+const DEFAULTS: str = """
+{"schemaVersion":6,"uiColorScheme":"System","uiColorsId":"00000000-0000-0000-0000-000000000000","uiShapesId":"00000000-0000-0000-0000-000000000000","uiTransparenciesId":"00000000-0000-0000-0000-000000000000","uiTypographyId":"00000000-0000-0000-0000-000000000000","uiCompatModeColors":false,"uiOrientation":"Auto","wallpaperDim":false,"wallpaperBlur":true,"wallpaperBlurRadius":32,"mediaAllowList":[],"mediaDenyList":[],"clockWidgetCompact":false,"clockWidgetSmartspacer":false,"clockWidgetStyle2":"Digital1","clockWidgetDigital1":{},"clockWidgetAnalog":{},"clockWidgetCustom":{},"clockWidgetColors":"Auto","clockWidgetShowSeconds":false,"clockWidgetMonospaced":false,"clockWidgetUseThemeColor":false,"clockWidgetAlarmPart":true,"clockWidgetBatteryPart2":"Show","clockWidgetMusicPart":true,"clockWidgetDatePart":true,"clockWidgetFillHeight":false,"clockWidgetAlignment":"Bottom","homeScreenDock":false,"homeScreenDockRows":1,"homeScreenWidgets":false,"favoritesEnabled":true,"favoritesFrequentlyUsed":true,"favoritesFrequentlyUsedRows":1,"favoritesEditButton":true,"favoritesCompactTags":false,"searchAllApps":true,"appsShowDetails":true,"fileSearchProviders":["local"],"contactSearchProviders":["local"],"contactSearchCallOnTap":false,"calendarSearchProviders":["local"],"calendarSearchExcludedCalendars":[],"shortcutSearchEnabled":true,"shortcutSearchBlocklist":[],"calculatorEnabled":true,"unitConverterEnabled":true,"unitConverterCurrencies":true,"wikipediaSearchEnabled":true,"wikipediaSearchImages":true,"wikipediaCustomUrl":null,"websiteSearchEnabled":true,"badgesNotifications":true,"badgesSuspendedApps":true,"badgesCloudFiles":true,"badgesShortcuts":true,"badgesPlugins":true,"gridColumnCount":5,"gridIconSize":48,"gridLabels":true,"gridList":false,"gridListIcons":true,"searchBarStyle":"Transparent","searchBarColors":"Auto","searchBarKeyboard":true,"searchLaunchOnEnter":true,"searchBarBottom":false,"searchBarFixed":false,"searchResultsReversed":false,"separateWorkProfile":true,"rankingWeightFactor":"Default","hiddenItemsShowButton":false,"iconsShape":"PlatformDefault","iconsAdaptify":false,"iconsThemed":false,"iconsForceThemed":false,"iconsPack":null,"easterEgg":false,"systemBarsHideStatus":false,"systemBarsHideNav":false,"systemBarsStatusColors":"Auto","systemBarsNavColors":"Auto","surfacesOpacity":1.0,"surfacesBorderWidth":0,"widgetsEditButton":true,"widgetScreenCount":1,"gesturesSwipeDown":{"type":"widgets"},"gesturesSwipeLeft":{"type":"no_action"},"gesturesSwipeRight":{"type":"no_action"},"gesturesSwipeUp":{"type":"search"},"gesturesDoubleTap":{"type":"screen_lock"},"gesturesLongPress":{"type":"no_action"},"gesturesHomeButton":{"type":"no_action"},"animationsCharging":true,"stateTagsMultiline":false,"weatherProvider":"openmeteo","weatherAutoLocation":true,"weatherLocation":null,"weatherLocationName":null,"weatherLastLocation":null,"weatherLastUpdate":0,"weatherProviderSettings":{},"locationSearchProviders":["openstreetmaps"],"locationSearchRadius":1500,"locationSearchHideUncategorized":true,"locationSearchOverpassUrl":null,"locationSearchTileServer":null,"locationSearchShowMap":true,"locationSearchShowPositionOnMap":false,"locationSearchThemeMap":true,"searchFilter":{},"searchFilterBar":true,"searchFilterBarItems":["OnlineResults","Apps","Shortcuts","Events","Contacts","Files","Articles","Websites","Places","Tools","HiddenResults"],"localeTimeFormat":"System","localeMeasurementSystem":"System","localeTransliterator":"","localePrimaryCalendar":null,"localeSecondaryCalendar":null,"localeCurrencies":[],"feedProviderPackage":null}
+"""
+
+pub fn Prefs.new() -> Prefs {
+    let p = Prefs { raw: Map.new() }
+    p.merge(DEFAULTS)
+    p
+}
+
+/// Takes over every name in a JSON object; anything malformed is ignored.
+pub fn Prefs.merge(mut p: Prefs, text: str) {
+    for m in json_members(text) { let (name, value) = m; p.raw.insert(name.clone(), value.clone()) }
+}
+
+pub fn Prefs.json(p: Prefs, name: str) -> str { p.raw.lookup(name) ?? "null" }
+pub fn Prefs.flag(p: Prefs, name: str) -> bool { p.json(name) == "true" }
+pub fn Prefs.num(p: Prefs, name: str) -> f64 { std.num.parse_f64(p.json(name)) catch { std.Malformed => 0.0 } }
+pub fn Prefs.int(p: Prefs, name: str) -> i64 { p.num(name).to_i64() }
+/// A string or enum name; "" for null.
+pub fn Prefs.text(p: Prefs, name: str) -> str { json_text(p.json(name)) }
+pub fn Prefs.is_null(p: Prefs, name: str) -> bool { p.json(name) == "null" }
+pub fn Prefs.list(p: Prefs, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in json_elements(p.json(name)) { out.push(json_text(e)) }
+    out
+}
+/// One member of an object setting, raw; "null" if absent. `member("gesturesSwipeUp", "type")` names the gesture.
+pub fn Prefs.member(p: Prefs, name: str, member: str) -> str { json_get(p.json(name), member) }
+
+pub fn Prefs.set_json(mut p: Prefs, name: str, value: str) { p.raw.insert(name.clone(), value.clone()) }
+pub fn Prefs.set_flag(mut p: Prefs, name: str, on: bool) { p.set_json(name, if on { "true" } else { "false" }) }
+pub fn Prefs.set_int(mut p: Prefs, name: str, n: i64) { p.set_json(name, "$n") }
+pub fn Prefs.set_text(mut p: Prefs, name: str, s: str) { p.set_json(name, json_quote(s)) }
+pub fn Prefs.set_list(mut p: Prefs, name: str, items: [str]) {
+    let out = "["
+    for i in 0..items.len() { if i > 0 { out.push(",") }; out.push(json_quote(items[i])) }
+    out.push("]")
+    p.set_json(name, out)
+}
+
+pub fn Prefs.to_json(p: Prefs) -> str {
+    let out = "{"
+    for name in p.raw.keys_view() {
+        if out.len() > 1 { out.push(",") }
+        out.push(json_quote(name))
+        out.push(":")
+        out.push(p.json(name))
+    }
+    out.push("}")
+    out
+}
+
+fn json_skip_space(s: str, move at: u64) -> u64 {
+    while at < s.len() && (s.byte(at) == ' ' || s.byte(at) == '\n' || s.byte(at) == '\t' || s.byte(at) == '\r') { at += 1 }
+    at
+}
+
+/// The end of the value starting at `at`; the end of the text if it is cut short.
+fn json_end(s: str, move at: u64) -> u64 {
+    let depth: u64 = 0
+    let quoted = false
+    while at < s.len() {
+        let c = s.byte(at)
+        if quoted {
+            if c == '\\' { at += 1 } else if c == '"' { quoted = false; if depth == 0 { return at + 1 } }
+        } else if c == '"' { quoted = true }
+        else if c == '{' || c == '[' { depth += 1 }
+        else if c == '}' || c == ']' {
+            if depth == 0 { return at }
+            depth -= 1
+            if depth == 0 { return at + 1 }
+        } else if depth == 0 && (c == ',' || c == ' ' || c == '\n' || c == '\r' || c == '\t') { return at }
+        at += 1
+    }
+    s.len()
+}
+
+/// The members of a JSON object: decoded name, raw value.
+pub fn json_members(s: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at = json_skip_space(s, 0)
+    if at >= s.len() || s.byte(at) != '{' { return out }
+    at += 1
+    while true {
+        at = json_skip_space(s, at)
+        if at >= s.len() || s.byte(at) != '"' { return out }
+        let name_end = json_end(s, at)
+        let name = json_text(s[at..name_end].clone())
+        at = json_skip_space(s, name_end)
+        if at >= s.len() || s.byte(at) != ':' { return out }
+        at = json_skip_space(s, at + 1)
+        let end = json_end(s, at)
+        if end == at { return out }
+        out.push((move name, s[at..end].clone()))
+        at = json_skip_space(s, end)
+        if at >= s.len() || s.byte(at) != ',' { return out }
+        at += 1
+    }
+    out
+}
+
+/// The raw elements of a JSON array.
+pub fn json_elements(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = json_skip_space(s, 0)
+    if at >= s.len() || s.byte(at) != '[' { return out }
+    at += 1
+    while true {
+        at = json_skip_space(s, at)
+        let end = json_end(s, at)
+        if end == at { return out }
+        out.push(s[at..end].clone())
+        at = json_skip_space(s, end)
+        if at >= s.len() || s.byte(at) != ',' { return out }
+        at += 1
+    }
+    out
+}
+
+/// The raw value of one member; "null" if absent.
+pub fn json_get(s: str, name: str) -> str {
+    for m in json_members(s) { let (n, value) = m; if n == name { return value.clone() } }
+    "null"
+}
+
+/// The value at a path such as "query/search/0/title"; "null" if absent.
+pub fn json_at(s: str, path: str) -> str {
+    let now = s.clone()
+    for step in path.split("/") {
+        if now.trim().starts_with("[") {
+            let all = json_elements(now)
+            let ix = std.num.parse_u64(step) catch { std.Malformed => std.u64.MAX, std.Overflow => std.u64.MAX }
+            now = if ix < all.len() { all[ix].clone() } else { "null" }
+        } else { now = json_get(now, step) }
+    }
+    now
+}
+
+/// Decodes a JSON string; other values come back as written and null as "".
+pub fn json_text(raw: str) -> str {
+    if raw == "null" { return "" }
+    if raw.len() < 2 || raw.byte(0) != '"' { return raw.clone() }
+    std.json.decode<str>(raw) catch { std.json.Bad => "" }
+}
+
+pub fn json_quote(s: str) -> str { std.json.encode<str>(s) }
+
+test "settings keep unknown names, objects and defaults" {
+    let p = Prefs.new()
+    assert p.int("gridColumnCount") == 5 && p.flag("wallpaperBlur") && p.text("searchBarStyle") == "Transparent"
+    p.merge("{ \"gridColumnCount\": 4, \"future\": {\"a\": [1, \"}\"]}, \"weatherLocationName\": \"K\\u00f6ln\" }")
+    assert p.int("gridColumnCount") == 4
+    assert p.text("weatherLocationName") == "Köln"
+    let again = Prefs.new()
+    again.merge(p.to_json())
+    assert again.json("future") == "{\"a\": [1, \"}\"]}"
+    assert json_text(again.member("gesturesSwipeUp", "type")) == "search"
+    p.set_list("localeCurrencies", ["EUR", "USD"])
+    assert p.list("localeCurrencies") == ["EUR", "USD"]
+    assert json_at("{\"q\":[{\"t\":7}]}", "q/0/t") == "7" && json_at("{", "a/b") == "null"
+}

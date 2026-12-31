@@ -1,0 +1,203 @@
+/// Entry points for the Android host: one `Host` per view, kept behind the handle Java holds.
+namespace shell
+
+extern service Bridge {
+    fn register_view(vm: u64) -> i32 = "blood_android_register_view"
+    fn init(vm: u64) -> i32 = "quark_bridge_init"
+    fn call(code: u32, data: [u8]) = "quark_call"
+}
+
+/// Pictures over this many bytes push out the ones drawn longest ago.
+const PICTURE_BUDGET: u64 = 24 * 1024 * 1024
+
+struct Host {
+    surface: ui.android.Surface<quark.Msg>
+    app: quark.Quark
+    ready: bool = false
+    asked: Set<str> = Set.new()
+    picture_bytes: u64 = 0
+}
+
+/// The name of the field with this identity.
+fn Host.field_name(h: Host, id: ui.Id) -> Option<str> {
+    if id.is_none() { return .None }
+    for name in h.app.fields.keys_view() {
+        if h.app.fields.get_view(name) is .Some(f) { if std.cell.Cell.get(f.id) == id.bits { return .Some(name.clone()) } }
+    }
+    .None
+}
+
+fn Host.add_picture(mut h: Host, handle: u64, mut r: quark.Reader) needs { ui.WindowHost } {
+    let key = r.text()
+    let (w, height) = (r.u32().to_u64(), r.u32().to_u64())
+    let px = r.blob()
+    let old: u64 = 0
+    if h.app.pictures.remove(key) is .Some(p) { old = p.id.raw.to_u64(); h.picture_bytes -= p.bytes }
+    let _ = h.asked.remove(key)
+    let id = ui.ImageId.none()
+    if w > 0 && height > 0 && px.len() == w * height * 4 {
+        while h.picture_bytes + px.len() > PICTURE_BUDGET { if !h.drop_oldest(handle) { break } }
+        id = ui.ImageId { raw: ui.WindowHost.image(handle, old, px.view_of(), w, height).to_u32() }
+    }
+    let size: u64 = if id.is_none() { 0 } else { px.len() }
+    h.picture_bytes += size
+    h.app.pictures.insert(move key, quark.Picture { id, bytes: size, used: std.cell.Cell.new(h.surface.inner.window.now_ns) })
+}
+
+/// Forgets the picture drawn longest ago, unless even that one is on screen.
+fn Host.drop_oldest(mut h: Host, handle: u64) -> bool needs { ui.WindowHost } {
+    let (oldest, found) = (h.surface.inner.window.now_ns, "")
+    for key in h.app.pictures.keys_view() {
+        if h.app.pictures.get_view(key) is .Some(p) {
+            let used = std.cell.Cell.get(p.used)
+            if p.bytes > 0 && used < oldest { oldest = used; found = key.clone() }
+        }
+    }
+    if found.is_empty() { return false }
+    if h.app.pictures.remove(found) is .Some(p) {
+        let _ = ui.WindowHost.release_image(handle, p.id.raw.to_u64())
+        h.picture_bytes -= p.bytes
+    }
+    true
+}
+
+/// Asks Java for the missing pictures that are on screen.
+fn Host.request_pictures(mut h: Host) needs { Bridge } {
+    std.cell.Cell.set(h.app.wants_pictures, false)
+    let b = std.bytes.Bytes.new()
+    let (bottom, right) = (h.app.height * 1.5, h.app.width * 1.5)
+    for i in 0..h.surface.inner.window.slab.v.decl.len() {
+        let len = h.surface.inner.window.slab.v.decl.text_len[i].to_u64()
+        if len < 2 { continue }
+        let at = h.surface.inner.window.slab.v.decl.text_at[i].to_u64()
+        if h.surface.inner.window.slab.v.decl.bytes[at] != 1 { continue }
+        if i < h.surface.inner.window.slab.shown.presented.len() {
+            let r = h.surface.inner.window.slab.shown.presented[i]
+            if r.y > bottom || r.y + r.h < 0.0 - h.app.height * 0.5 || r.x > right || r.x + r.w < 0.0 - h.app.width * 0.5 { continue }
+        }
+        let key = std.text.from_utf8(h.surface.inner.window.slab.v.decl.bytes.slice(at + 1, at + len)) catch { std.Malformed => "" }
+        if key.is_empty() || !h.asked.insert(key.clone()) { continue }
+        quark.put_text(mut b, key)
+    }
+    if !b.is_empty() { Bridge.call(quark.OUT_IMAGE, b.view_of()) }
+}
+
+fn Host.event(mut h: Host, handle: u64, ev: ui.engine.HostEvent, reduced: bool, text: [u8]) -> u32
+    needs { ui.WindowHost, ui.AndroidViewHost, Bridge } {
+    if !h.ready {
+        h.ready = true
+        let _ = ui.android.font(handle, ui.FACE_REGULAR, "fonts/sans.ttf", 400, false)
+        let _ = ui.android.font(handle, quark.FACE_MEDIUM, "fonts/sans.ttf", 500, false)
+        Bridge.call(quark.OUT_READY, [])
+    }
+    h.surface.inner.window.prefer(if reduced { .Instant } else { .Full })
+    let focused = h.surface.inner.window.focused()
+    let field = h.field_name(focused)
+    if ev.kind == ui.android.EV_EXTERNAL {
+        let r = quark.Reader { data: text.to_vec() }
+        let code = ev.a.to_u32()
+        if code == quark.IN_IMAGE { h.add_picture(handle, mut r) } else { h.app.receive(code, mut r) }
+        h.surface.inner.window.invalidate()
+    } else if ev.kind == ui.android.EV_BACK {
+        if ev.mods == ui.android.BACK_COMMIT { h.app.scaffold_back() }
+        h.surface.inner.window.invalidate()
+    } else if ev.kind == ui.android.EV_EDGES {
+        if ui.android.Edges.decode(text) is .Some(e) { h.app.edges = e.combined() }
+        h.surface.inner.window.invalidate()
+    } else if (ev.kind == ui.android.EV_EDIT || ev.kind == ui.android.EV_EDITOR_HEIGHT) && field is .Some(name) {
+        if h.app.fields.remove(name) is .Some(f) {
+            let edit = f.edit
+            let changed = edit.receive(focused, ev, text)
+            h.app.fields.insert(name.clone(), quark.Field { id: std.cell.Cell.new(focused.bits), edit: move edit })
+            if changed { h.app.edited(name); h.surface.inner.window.invalidate() }
+        }
+    } else if ev.kind == ui.android.EV_SUBMIT && field is .Some(name) {
+        h.app.submitted(name)
+        h.surface.inner.window.invalidate()
+    } else {
+        if ev.kind == ui.engine.EV_RESIZE { h.app.width = ev.a.to_f32() / 16.0; h.app.height = ev.b.to_f32() / 16.0 }
+        ui.android.route(mut h.surface.inner.window, mut h.app, ev)
+    }
+    if h.app.focus_next is .Some(name) {
+        let id: u64 = if h.app.fields.get_view(name) is .Some(f) { std.cell.Cell.get(f.id) } else { 0 }
+        // A field about to be drawn for the first time has no identity yet: try again after the next frame.
+        if name.is_empty() || id != 0 {
+            h.app.focus_next = .None
+            h.surface.inner.window.input(mut h.app, ui.Input.Focus { id: ui.Id { bits: id } })
+        }
+    }
+    let editing: u32 = 0
+    let now = h.surface.inner.window.focused()
+    if ev.kind == ui.engine.EV_TICK {
+        h.surface.step(h.app, handle)
+        if h.field_name(now) is .Some(_) { if h.surface.overlay(now) { editing = 1 } }
+        h.surface.show(handle)
+        h.app.scaffold_shown(h.surface.inner.window)
+        if std.cell.Cell.get(h.app.wants_pictures) { h.request_pictures() }
+    } else if h.field_name(now) is .Some(_) { editing = 1 }
+    for c in std.mem.take(mut h.app.out) { Bridge.call(c.code, c.data.view_of()) }
+    let flags = h.surface.view_requests(handle, editing, false)
+    if h.app.focus_next is .Some(_) { flags = flags | ui.android.REQ_WANTS_FRAME }
+    if h.app.scaffold_can_go_back() { flags = flags | ui.android.REQ_BACK | ui.android.REQ_BACK_PREVIEW }
+    flags
+}
+
+@export("JNI_OnLoad")
+pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
+    let _ = reserved
+    if Bridge.init(vm) != 0 { return -1 }
+    Bridge.register_view(vm)
+}
+
+@export("blood_android_open")
+pub fn open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    let app = quark.Quark {}
+    app.set_field("query", ui.android.Editor { action: .Search, height: 52.0, size: 17.0 })
+    match std.hot.try_box_new(Host { surface: ui.android.Surface.new<quark.Msg>(2048, .Dark), app: move app }) {
+        .Ok(handle) => handle,
+        .Err(_) => 0,
+    }
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<Host>(handle) }
+
+@export("blood_android_event")
+pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduced: bool, text: [u8]) -> u32
+    needs { ui.WindowHost, ui.AndroidViewHost, Bridge } {
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    std.hot.try_with_box_mut<Host, u32>(handle) { mut h => h.event(handle, ev, reduced, text) } ?? 0
+}
+
+@export("blood_android_editor")
+pub fn editor(handle: u64, mut out: [u8]) -> u64 {
+    let cap = out.len()
+    let (size, bytes) = std.hot.try_with_box_mut<Host, (u64, Vec<u8>)>(handle) { mut h =>
+        let buf = Vec.filled<u8>(cap, 0)
+        let n: u64 = 0
+        let id = h.surface.inner.window.focused()
+        if h.field_name(id) is .Some(name) {
+            if h.app.fields.get_view(name) is .Some(f) { n = f.edit.write(h.surface, id, mut buf) }
+        }
+        (n, move buf)
+    } ?? (0, [])
+    if size <= bytes.len() { for i in 0..size { out[i] = bytes[i] } }
+    size
+}
+
+@export("blood_android_reader")
+pub fn reader(handle: u64, mut out: [u8]) -> u64 {
+    let bytes = std.hot.try_with_box_mut<Host, Vec<u8>>(handle) { mut h => h.surface.project_reader([]) } ?? []
+    if bytes.len() <= out.len() { for i in 0..bytes.len() { out[i] = bytes[i] } }
+    bytes.len()
+}
+
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0
+}
+
+pub fn main() -> u8 { 0 }

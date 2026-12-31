@@ -1,0 +1,47 @@
+/// Messages between Blood and the Java shell: little-endian, strings are a u32 length and UTF-8.
+namespace quark
+
+pub struct Reader { pub data: Vec<u8>, pub at: u64 = 0 }
+
+pub fn Reader.more(r: Reader) -> bool { r.at < r.data.len() }
+
+pub fn Reader.u32(mut r: Reader) -> u32 {
+    if r.at + 4 > r.data.len() { r.at = r.data.len(); return 0 }
+    let v = std.bytes.load_u32_le(r.data.view_of(), r.at)
+    r.at += 4
+    v
+}
+
+pub fn Reader.i64(mut r: Reader) -> i64 {
+    let lo = r.u32().to_u64()
+    (lo | r.u32().to_u64() << 32).to_i64()
+}
+
+/// The next `u32` length and that many bytes; empty when the message is cut short.
+pub fn Reader.blob(mut r: Reader) -> Vec<u8> {
+    let n = r.u32().to_u64()
+    if n > r.data.len() - r.at { r.at = r.data.len(); return [] }
+    let v = r.data.slice(r.at, r.at + n)
+    r.at += n
+    v
+}
+
+pub fn Reader.text(mut r: Reader) -> str { std.text.from_utf8(r.blob()) catch { std.Malformed => "" } }
+
+pub fn put_text(mut b: std.bytes.Bytes, s: str) {
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+}
+
+test "a message reads back, and a short one is empty instead of a trap" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(7)
+    put_text(mut b, "Kamera ä")
+    let r = Reader { data: std.bytes.Bytes.into_vec(move b) }
+    assert r.u32() == 7
+    assert r.text() == "Kamera ä"
+    assert !r.more()
+    let cut = Reader { data: [9, 0, 0, 0, 65] }
+    assert cut.text() == ""
+    assert cut.u32() == 0
+}

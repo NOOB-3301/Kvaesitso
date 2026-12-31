@@ -1,0 +1,56 @@
+name: Quark Blood APK
+
+# Tests and builds the Blood port in blood/. The APK is attached to the run: Actions > this workflow > a run > Artifacts.
+
+on:
+  push:
+    branches: [blood]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: blood
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned by checksum.
+      - name: Install Blood
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.27/blood-0.0.27-linux-x86_64.tar.gz
+          echo "cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a  blood.tar.gz" | sha256sum -c
+          mkdir blood-dist && tar -xzf blood.tar.gz -C blood-dist
+          dirname "$(find "$PWD/blood-dist" -type f -name blood -perm /111 | head -1)" >> "$GITHUB_PATH"
+
+      - name: Test
+        run: blood check && blood test app
+
+      # Every build is signed with the same key, so a newer APK installs over an older one.
+      - name: Build
+        env:
+          KEYSTORE_BASE64: ${{ secrets.BLOOD_KEYSTORE }}
+          KEYSTORE_PASS: ${{ secrets.BLOOD_KEYSTORE_PASS }}
+          VERSION_CODE: ${{ github.run_number }}
+          KEYSTORE: ${{ runner.temp }}/quark.jks
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "::error::the BLOOD_KEYSTORE secret is missing"; exit 1; }
+          (umask 077 && printf %s "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE")
+          ./build.sh
+          rm -f "$KEYSTORE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quark-blood-${{ github.run_number }}
+          path: blood/build/quark.apk
+          if-no-files-found: error

@@ -1,0 +1,12 @@
+/// Widget pages: clock, music, calendar, notes, favorites and other apps' widgets.
+namespace quark
+
+pub struct Widgets { stub: bool = false }
+
+@derive(Eq)
+pub enum WidgetsMsg { None }
+
+pub fn Quark.widgets_on(mut q: Quark, move m: WidgetsMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.widgets.stub = true }
+pub fn Quark.widgets_load(mut q: Quark) { q.widgets.stub = false }
+pub fn Quark.widgets_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.widgets.stub = false }
+pub fn Quark.widgets_edited(mut q: Quark, _name: str) { q.widgets.stub = false }
