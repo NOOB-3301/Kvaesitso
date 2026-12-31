@@ -1,22 +1,547 @@
-/// Calculator, unit and currency converter, quick actions, Android settings search.
+/// Calculator, unit and currency converter, quick actions, Android settings search, search filters.
+///
+/// Quick actions are saved as the old database's rows in `searchactions.json` (type, label, data, color, icon,
+/// customIcon, options).
 namespace quark
 
-pub struct Tools { stub: bool = false }
+/// A button under the search field. `kind` is the row's type or "settings".
+pub struct Action { pub kind: str, pub label: str, pub icon: str, pub data: str = "", pub more: str = "", pub tint: i64 = 0, pub picture: str = "" }
+
+/// What Android makes of the typed text.
+struct Facts { email: bool = false, phone: bool = false, url: str = "", minutes: Option<i64> = .None, start: Option<i64> = .None }
+
+pub struct Tools {
+    pub signs: Signs = Signs {}
+    /// Currencies of the user's languages, the main one first.
+    pub own: Vec<str> = []
+    pub rates: Vec<Money> = []
+    /// The date of the rates as the phone writes it, and when they were loaded.
+    date: str = ""
+    loaded_ms: i64 = 0
+    term: str = ""
+    result: Option<f64> = .None
+    conversion: Option<Conversion> = .None
+    show_all: bool = false
+    disclaimer: bool = false
+    pub actions: Vec<Action> = []
+    /// The user's quick actions, as saved.
+    pub rows: Vec<str> = []
+    /// Enabled filters by their names in the old app's settings.
+    filters: Vec<str> = []
+    last: str = ""
+}
 
 @derive(Eq)
-pub enum ToolsMsg { None }
+pub enum ToolsMsg { Run(u64), Copy(str), ShowAll, Disclaimer, Filter(str) }
 
-pub fn Quark.tools_on(mut q: Quark, move m: ToolsMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.tools.stub = true }
-pub fn Quark.tools_load(mut q: Quark) { q.tools.stub = false }
-pub fn Quark.tools_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.tools.stub = false }
-pub fn Quark.tools_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.tools.stub = false }
-pub fn Quark.tools_query(mut q: Quark, _text: str) { q.tools.stub = false }
-pub fn Quark.tools_edited(mut q: Quark, _name: str) { q.tools.stub = false }
-/// This feature's part of the search page: a card per kind it has in `q.results`, nothing if there is none.
-pub fn Quark.tools_results(_q: Quark, mut _v: ui.View<Msg>) {}
+const FACTS: u32 = 500
+const MONEY: u32 = 501
+const RUN: u32 = 502
+const COPY: u32 = 503
+
+const RATES_URL: str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
+const RATES_FILE: str = "rates.txt"
+const HOUR: i64 = 3_600_000
+const DAY_S: u64 = 86400
+
+const CATEGORIES: [str; 9] = ["apps", "shortcuts", "tools", "events", "contacts", "places", "articles", "websites", "files"]
+
+pub fn Quark.tools_on(mut q: Quark, move m: ToolsMsg, mut _cmds: ui.Cmds<Msg>) {
+    match m {
+        .Run(ix) => q.run_action(ix)
+        .Copy(text) => { let b = std.bytes.Bytes.new(); put_text(mut b, text); q.call(COPY, move b) }
+        .ShowAll => q.tools.show_all = true
+        .Disclaimer => q.tools.disclaimer = !q.tools.disclaimer
+        .Filter(name) => { q.tools.toggle(name); if !q.typed("query").is_empty() { q.search() } }
+    }
+}
+
+pub fn Quark.tools_load(mut q: Quark) {
+    q.tools.rows = []
+    if q.files.lookup("searchactions.json") is .Some(text) { q.tools.rows = json_elements(text) }
+    else { for t in ["call", "message", "email", "contact", "alarm", "timer", "calendar", "website", "websearch"] { q.tools.rows.push("{\"type\":\"$t\"}") } }
+    q.filters_reset()
+    let date = ""
+    if q.files.lookup(RATES_FILE) is .Some(text) {
+        let end = text.find("\n") catch { NotFound => text.len() }
+        q.tools.loaded_ms = std.num.parse_i64(text[..end].clone()) catch { _ => 0 }
+        let (day, rates) = read_rates(text)
+        date = day
+        q.tools.rates = move rates
+    }
+    q.ask_money(date)
+    q.refresh_rates()
+}
+
+/// Asks for the currencies' names and the language's number signs.
+fn Quark.ask_money(mut q: Quark, date: str) {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, date)
+    for m in q.tools.rates { put_text(mut b, m.code) }
+    q.call(MONEY, move b)
+}
+
+fn Quark.refresh_rates(mut q: Quark) {
+    if !q.prefs.flag("unitConverterEnabled") || !q.prefs.flag("unitConverterCurrencies") { return }
+    // A clock set back must not keep old rates forever.
+    let age = q.system.now_ms - q.tools.loaded_ms
+    if age >= 0 && age < HOUR { return }
+    // Without an answer the next try is an hour later too.
+    q.tools.loaded_ms = q.system.now_ms
+    q.http("tools:rates", "GET", RATES_URL, "", "")
+}
+
+pub fn Quark.tools_http(mut q: Quark, _tag: str, status: u32, body: Vec<u8>) {
+    if status != 200 { return }
+    let xml = std.text.from_utf8(body) catch { std.Malformed => return }
+    let (date, rates) = read_rates(xml)
+    if date.is_empty() || rates.len() < 2 { return }
+    q.tools.rates = move rates
+    q.save(RATES_FILE, "${q.tools.loaded_ms}\n$xml")
+    q.ask_money(date)
+}
+
+pub fn Quark.tools_receive(mut q: Quark, code: u32, mut r: Reader) {
+    if code == MONEY {
+        q.tools.signs = Signs { point: r.text(), group: r.text() }
+        q.tools.date = r.text()
+        q.tools.own = []
+        for _ in 0..r.u32() { q.tools.own.push(r.text()) }
+        while r.more() {
+            let (code, digits, one, other) = (r.text(), r.u32(), r.text(), r.text())
+            for i in 0..q.tools.rates.len() {
+                if q.tools.rates[i].code == code { q.tools.rates[i] = Money { code: code.clone(), rate: q.tools.rates[i].rate, digits: digits.to_u64(), one: one.clone(), other: other.clone() } }
+            }
+        }
+        q.compute(q.tools.last.clone())
+    } else if code == FACTS {
+        let text = r.text()
+        // An answer to text that has been changed since.
+        if text != q.tools.last { return }
+        let flags = r.u32()
+        let f = Facts { email: (flags & 1) != 0, phone: (flags & 2) != 0, url: r.text() }
+        let (minutes, start) = (r.i64(), r.i64())
+        if (flags & 4) != 0 { f.minutes = .Some(minutes) }
+        if (flags & 8) != 0 { f.start = .Some(start) }
+        q.tools.actions = q.actions_for(text, f)
+    }
+}
+
+pub fn Quark.tools_edited(mut _q: Quark, _name: str) {}
+
+pub fn Quark.tools_query(mut q: Quark, text: str) {
+    if text != q.tools.last { q.tools.show_all = false; q.scaffold.show_filters = false }
+    if text.is_empty() && !q.tools.last.is_empty() { q.filters_reset() }
+    q.tools.last = text.clone()
+    q.tools.disclaimer = false
+    q.compute(text)
+    if text.is_empty() { q.tools.actions = []; return }
+    q.refresh_rates()
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, text)
+    q.call(FACTS, move b)
+}
+
+fn Quark.compute(mut q: Quark, text: str) {
+    q.tools.term = text.clone()
+    q.tools.result = if q.prefs.flag("calculatorEnabled") { calculate(text) } else { .None }
+    q.tools.conversion = if q.prefs.flag("unitConverterEnabled") { q.convert(text) } else { .None }
+}
+
+// Quick actions
+
+/// The settings pages people search for: title, where it is, other words, Android's action, the row to highlight.
+const SETTINGS: str = """
+Refresh rate|Display|fps,hz,smooth,90hz,120hz,screen refresh|DISPLAY_SETTINGS|peak_refresh_rate
+Display|Settings|screen,monitor|DISPLAY_SETTINGS|
+Dark mode|Display|dark theme,night mode,dark|DISPLAY_SETTINGS|dark_ui_mode
+Brightness|Display|screen brightness,dim,adaptive brightness|DISPLAY_SETTINGS|brightness
+Font size|Display|text size,font,display size,zoom|DISPLAY_SETTINGS|font_size
+Screen timeout|Display|sleep,screen off,auto lock,lock time|DISPLAY_SETTINGS|screen_timeout
+Night light|Display|night shift,eye comfort,blue light,warm|DISPLAY_SETTINGS|night_display
+Wi-Fi|Network & internet|wifi,wlan,wireless,internet|WIFI_SETTINGS|
+Bluetooth|Connected devices|bt,pair,paired devices|BLUETOOTH_SETTINGS|
+Airplane mode|Network & internet|flight mode,aeroplane|AIRPLANE_MODE_SETTINGS|
+Mobile hotspot|Network & internet|hotspot,tethering,wifi hotspot,portable hotspot|WIRELESS_SETTINGS|
+VPN|Network & internet|virtual private network|VPN_SETTINGS|
+Data usage|Network & internet|mobile data,data saver,data limit,cellular|DATA_USAGE_SETTINGS|
+NFC|Connected devices|near field,tap to pay,contactless|NFC_SETTINGS|
+Cast|Connected devices|screen cast,mirroring,miracast,chromecast,screen mirroring|CAST_SETTINGS|
+Printing|Connected devices|printer,print service|ACTION_PRINT_SETTINGS|
+USB|Connected devices|usb preferences,file transfer,usb debugging|DEVICE_INFO_SETTINGS|
+Notifications|Apps|notification,alerts,notification history|ALL_APPS_NOTIFICATION_SETTINGS|
+Sound|Sound & vibration|audio,ringtone,vibration,ring|SOUND_SETTINGS|
+Volume|Sound & vibration|media volume,ring volume,loudness|SOUND_SETTINGS|media_volume
+Do not disturb|Sound & vibration|dnd,silent,priority only,focus mode|ZEN_MODE_PRIORITY_SETTINGS|
+Battery|Battery|battery usage,power usage,battery percentage|BATTERY_SAVER_SETTINGS|
+Battery saver|Battery|power saving,low power,power saver|BATTERY_SAVER_SETTINGS|
+Power|Battery|power usage,power saving,battery optimization|IGNORE_BATTERY_OPTIMIZATION_SETTINGS|
+Storage|Storage|space,memory,free up space,disk|INTERNAL_STORAGE_SETTINGS|
+Apps|Apps|applications,app list,installed apps,manage apps|MANAGE_ALL_APPLICATIONS_SETTINGS|
+Default apps|Apps|default browser,default launcher,home app,default app|MANAGE_DEFAULT_APPS_SETTINGS|
+Location|Location|gps,location services,geolocation|LOCATION_SOURCE_SETTINGS|
+Security|Security & privacy|lock screen,screen lock,fingerprint,face unlock,biometrics,pin|SECURITY_SETTINGS|
+Privacy|Security & privacy|permissions,permission manager,privacy dashboard|PRIVACY_SETTINGS|
+Accounts|Passwords & accounts|sync,google account,add account,passwords|SYNC_SETTINGS|
+Date & time|System|date,time,clock,timezone,time zone,24 hour|DATE_SETTINGS|
+Language|System|languages,locale,region,input language|LOCALE_SETTINGS|
+Keyboard|System|keyboards,input method,ime,on-screen keyboard,typing|INPUT_METHOD_SETTINGS|
+Accessibility|Accessibility|talkback,screen reader,magnification,color correction,a11y|ACCESSIBILITY_SETTINGS|
+Developer options|System|developer,dev options,adb,debugging,build number|APPLICATION_DEVELOPMENT_SETTINGS|
+About phone|System|about device,device info,android version,model,imei,build number|DEVICE_INFO_SETTINGS|
+Wallpaper|Display|background,wallpapers|DISPLAY_SETTINGS|
+"""
+
+/// Title prefix, then a word of the title, then the other words. The best three.
+fn settings_for(text: str) -> Vec<Action> {
+    let out: Vec<Action> = []
+    let want = std.text.lower(text)
+    if want.len() < 2 { return out }
+    let ranked: [Vec<Action>; 3] = [[], [], []]
+    for row in SETTINGS.split("\n") {
+        let p = row.split("|")
+        if p.len() < 5 { continue }
+        let title = std.text.lower(p[0])
+        let rank: u64 = if title.starts_with(want) { 0 } else { 3 }
+        if rank == 3 { for w in std.text.replace(title, "-", " ").split(" ") { if w.starts_with(want) { rank = 1 } } }
+        if rank == 3 { for k in p[2].split(",") { if k.starts_with(want) || k.split(" ").contains(want) { rank = 2 } } }
+        if rank < 3 { ranked[rank].push(Action { kind: "settings", label: "${p[0]} (${p[1]})", icon: "search_24px", data: "android.settings.${p[3]}", more: p[4].clone() }) }
+    }
+    for r in ranked { for a in r { if out.len() < 3 { out.push(a.clone()) } } }
+    out
+}
+
+fn icon_of(n: i64) -> str {
+    match n {
+        1 => "warning_24px", 2 => "language_24px", 3 => "alarm_24px", 4 => "timer_24px", 5 => "person_add_24px", 6 => "call_24px", 7 => "mail_24px", 8 => "sms_24px"
+        9 => "event_24px", 10 => "translate_24px", 11 => "travel_explore_24px", 12 => "person_search_24px", 13 => "query_stats_24px", 14 => "find_in_page_24px"
+        15 => "manage_search_24px", 16 => "image_search_24px", 17 => "location_on_24px", 18 => "movie_24px", 19 => "music_note_24px", 20 => "sports_esports_24px"
+        21 => "sticky_note_2_24px", 22 => "share_24px", 23 => "encrypted_24px", _ => "search_24px"
+    }
+}
+
+/// "90 s", "5min": seconds, if the text is a number and one of the time units.
+fn Quark.time_span(q: Quark, text: str) -> Option<u64> {
+    let at: u64 = 0
+    while at < text.len() && is_digit(text.byte(at)) { at += 1 }
+    if at == 0 || at > 9 { return .None }
+    let n = std.num.parse_u64(text[..at].clone()) catch { _ => return .None }
+    let unit = text[at..].trim()
+    for u in [("second", 1u64), ("day", DAY_S), ("minute", 60u64), ("hour", 3600u64)] { if unit == q.t("unit_${u.0}_symbol") { return .Some(n * u.1) } }
+    .None
+}
+
+fn Quark.actions_for(q: Quark, text: str, f: Facts) -> Vec<Action> {
+    let out: Vec<Action> = []
+    if std.text.lower(text) == std.text.lower(q.t("search_query_private_space")) {
+        for p in q.items.profiles { if p.kind == 2 { out.push(Action { kind: "private_space", label: q.t(if p.locked { "search_action_private_space_unlock" } else { "search_action_private_space_lock" }), icon: "encrypted_24px", data: if p.locked { "0" } else { "1" } }) } }
+    }
+    for a in settings_for(text) { out.push(a.clone()) }
+    // A date or a time span is not a phone number.
+    let span: Option<u64> = if f.start is .None && f.minutes is .None { q.time_span(text) } else { .None }
+    let phone = f.phone && f.start is .None && f.minutes is .None && span is .None
+    for row in q.tools.rows {
+        let kind = json_text(json_get(row, "type"))
+        match kind {
+            "call" | "message" => if phone { out.push(Action { kind: kind.clone(), label: q.t("search_action_$kind"), icon: if kind == "call" { "call_24px" } else { "sms_24px" }, data: text.clone() }) }
+            "email" => if f.email { out.push(Action { kind, label: q.t("search_action_email"), icon: "mail_24px", data: text.clone() }) }
+            "contact" => if phone || f.email { out.push(Action { kind, label: q.t("search_action_contact"), icon: "person_add_24px", data: "${if f.email { "email" } else { "phone" }}=s:$text" }) }
+            "alarm" => if f.minutes is .Some(m) { out.push(Action { kind, label: q.t("search_action_alarm"), icon: "alarm_24px", data: "android.intent.extra.alarm.HOUR=${m / 60}\nandroid.intent.extra.alarm.MINUTES=${m % 60}" }) }
+            // Android's timers end at 24 hours; longer spans become an event.
+            "timer" => if span is .Some(s) { if s <= DAY_S { out.push(Action { kind, label: q.t("search_action_timer"), icon: "timer_24px", data: "android.intent.extra.alarm.LENGTH=$s" }) } }
+            "calendar" => {
+                let when: Option<str> = if f.start is .Some(ms) { .Some("beginTime=$ms${if f.minutes is .None { "\nallDay=true" } else { "" }}") }
+                    else if span is .Some(s) { if s > DAY_S && s < 3_153_600_000 { .Some("beginTime=${q.system.now_ms + s.to_i64() * 1000}") } else { .None } } else { .None }
+                if when is .Some(w) { out.push(Action { kind, label: q.t("search_action_event"), icon: "event_24px", data: w }) }
+            }
+            "website" => if !f.url.is_empty() { out.push(Action { kind, label: q.t("search_action_open_url"), icon: "language_24px", data: f.url.clone() }) }
+            "websearch" => out.push(Action { kind, label: q.t("search_action_websearch"), icon: "travel_explore_24px", data: text.clone() })
+            "share" => out.push(Action { kind, label: q.t("search_action_share"), icon: "share_24px", data: text.clone() })
+            "url" | "app" | "intent" => {
+                let options = json_text(json_get(row, "options"))
+                let data = json_text(json_get(row, "data"))
+                let more = text.clone()
+                if kind == "url" { data = std.text.replace(data, "$${1}", match json_int(options, "encoding") { 1 => std.text.replace(url_encode(text), "%20", "+"), 2 => text.clone(), _ => url_encode(text) }) }
+                if kind == "intent" {
+                    let shape = json_text(json_get(options, "template"))
+                    more = "${json_text(json_get(options, "extra"))}\n${if shape.trim().is_empty() { text.clone() } else { std.text.replace(shape, "$${1}", text) }}"
+                }
+                let icon = json_int(row, "icon")
+                let custom = json_text(json_get(row, "customIcon"))
+                let picture = if icon != 1 { "" } else if !custom.is_empty() { "action:file:$custom" } else if kind == "app" { "action:app:$data" } else { "" }
+                out.push(Action { kind, label: json_text(json_get(row, "label")), icon: icon_of(icon), data, more, tint: json_int(row, "color"), picture })
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Percent-encodes everything but unreserved characters.
+pub fn url_encode(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_letter(b) || is_digit(b) || b == '-' || b == '_' || b == '.' || b == '~' { out.push(s[i..i + 1]); continue }
+        out.push("%")
+        for d in [(b >> 4).to_u64(), (b & 15).to_u64()] { out.push("0123456789ABCDEF"[d..d + 1]) }
+    }
+    out
+}
+
+fn Quark.run_action(mut q: Quark, ix: u64) {
+    if ix >= q.tools.actions.len() { return }
+    let a = q.tools.actions[ix].clone()
+    match a.kind {
+        "call" => q.intent("android.intent.action.DIAL", "tel:${url_encode(a.data)}", "")
+        "message" => q.intent("android.intent.action.SENDTO", "sms:${url_encode(a.data)}", "")
+        "email" => q.intent("android.intent.action.SENDTO", "mailto:${a.data}", "")
+        "contact" => q.intent("android.intent.action.INSERT", "content://com.android.contacts/contacts", a.data)
+        "alarm" => q.intent("android.intent.action.SET_ALARM", "", a.data)
+        "timer" => q.intent("android.intent.action.SET_TIMER", "", a.data)
+        "calendar" => q.intent("android.intent.action.INSERT", "content://com.android.calendar/events", a.data)
+        "website" | "url" => q.intent("android.intent.action.VIEW", a.data, "")
+        "websearch" => q.intent("android.intent.action.WEB_SEARCH", "", "query=s:${a.data}")
+        "private_space" => q.lock_profile(2, a.data == "1")
+        _ => { let b = std.bytes.Bytes.new(); put_text(mut b, a.kind); put_text(mut b, a.data); put_text(mut b, a.more); q.call(RUN, move b) }
+    }
+}
+
+/// Enter in the search field when nothing was found: the first action. False if there is none.
+pub fn Quark.run_first_action(mut q: Quark) -> bool { if q.tools.actions.is_empty() { return false }; q.run_action(0); true }
+
+// Filters
+
+/// Back to the filters chosen in the settings.
+pub fn Quark.filters_reset(mut q: Quark) {
+    let on: Vec<str> = []
+    for c in CATEGORIES { if json_text(q.prefs.member("searchFilter", c)) != "false" { on.push(c.clone()) } }
+    for c in ["allowNetwork", "hiddenItems"] { if json_text(q.prefs.member("searchFilter", c)) == "true" { on.push(c.clone()) } }
+    q.tools.filters = move on
+}
+
+pub fn Quark.filter_on(q: Quark, name: str) -> bool { q.tools.filters.contains(name) }
+
+fn Tools.categories_on(t: Tools) -> u64 { let n: u64 = 0; for c in CATEGORIES { if t.filters.contains(c) { n += 1 } }; n }
+
+/// The first category tapped selects only itself, the last one left selects all again.
+fn Tools.toggle(mut t: Tools, name: str) {
+    let was = t.filters.contains(name)
+    let count = t.categories_on()
+    if one_of(CATEGORIES, name) && (count == CATEGORIES.len() || (was && count == 1)) {
+        t.filters = t.filters.filter { f => !one_of(CATEGORIES, f) }
+        if count == 1 { for c in CATEGORIES { t.filters.push(c.clone()) } } else { t.filters.push(name.clone()) }
+        return
+    }
+    if was { t.filters = t.filters.filter { f => f != name } } else { t.filters.push(name.clone()) }
+}
+
+/// Result kinds in the order they are shown. Chosen categories come first; the others are not left out.
+pub fn Quark.result_order(q: Quark) -> Vec<str> {
+    let out: Vec<str> = []
+    let all = q.tools.categories_on() == CATEGORIES.len()
+    if !all { for c in CATEGORIES { if q.filter_on(c) { out.push(c.clone()) } } }
+    for c in CATEGORIES { if all || !q.filter_on(c) { out.push(c.clone()) } }
+    out
+}
+
+// Drawing
+
+/// Splits things `widths` wide into rows of at most `room`: the first and last (exclusive) index of each.
+fn flow(widths: [f32], room: f32, gap: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (from, used): (u64, f32) = (0, 0.0)
+    for i in 0..widths.len() {
+        if i > from && used + gap + widths[i] > room { out.push((from, i)); from = i; used = 0.0 }
+        used += widths[i] + if i > from { gap } else { 0.0 }
+    }
+    if from < widths.len() { out.push((from, widths.len())) }
+    out
+}
+
+fn chip_width(mut v: ui.View<Msg>, label: str) -> f32 { v.measure_text(label, Type.font(.Label)) + 52.0 }
+
+fn Quark.bar_room(q: Quark) -> f32 { std.num.max(std.num.min(q.width - q.edges.left - q.edges.right - 16.0, 900.0) - 24.0, 100.0) }
+
+fn Quark.action_rows(q: Quark, mut v: ui.View<Msg>) -> Vec<(u64, u64)> {
+    let widths: Vec<f32> = []
+    for a in q.tools.actions { widths.push(std.num.min(chip_width(mut v, a.label), q.bar_room())) }
+    flow(widths, q.bar_room(), 8.0)
+}
+
+/// How much the actions add to the search bar's height.
+pub fn Quark.actions_height(q: Quark, mut v: ui.View<Msg>) -> f32 { let n = q.action_rows(mut v).len(); if n == 0 { 0.0 } else { n.to_f32() * 40.0 + 4.0 } }
+
+/// The quick actions inside the search bar. The one Enter runs is filled.
+pub fn Quark.actions_draw(q: Quark, mut v: ui.View<Msg>) {
+    let rows = q.action_rows(mut v)
+    if rows.is_empty() { return }
+    let first = q.prefs.flag("searchLaunchOnEnter") && q.best_match() is .None
+    v.col("actions", ui.Box { gap: 8.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 8.0 } }) { mut v =>
+        for r in rows {
+            v.row_ix(r.0, ui.Box { gap: 8.0, h: .Fixed(32.0) }) { mut v => for i in r.0..r.1 { q.action_chip(mut v, i, first && i == 0) } }
+        }
+    }
+}
+
+fn Quark.action_chip(q: Quark, mut v: ui.View<Msg>, ix: u64, on: bool) {
+    let a = q.tools.actions[ix]
+    if a.picture.is_empty() && a.tint < 2 && a.tint >= 0 { q.chip(mut v, "a$ix", a.icon, a.label, on, .Tools(.Run(ix))); return }
+    // Android colors are signed.
+    let rgb = (a.tint & 0xFFFFFF).to_u32()
+    let t = q.theme
+    let style = v.style(ui.Style { bg: .Some(if on { color(t.secondary_container, 1.0) } else { ui.Color.clear() }), border_w: if on { 0.0 } else { 1.0 }, border: .Some(color(t.outline_variant, 1.0)), radius: t.shape_s, pressed_bg: .Some(color(t.on_surface, 0.14)) })
+    v.row("a$ix", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style }) { mut v =>
+        if a.picture.is_empty() { q.icon(mut v, "i", a.icon, 18.0, rgb) } else { q.image(mut v, "i", "${a.picture}#${if a.tint == 1 { "" } else { hex6(if a.tint == 0 { t.on_surface_variant } else { rgb }) }}", 18.0, 18.0, 0.0) }
+        let st = ink(mut v, .Label, t.on_surface_variant)
+        v.text("t", a.label, st)
+    }
+    v.on_click(.Tools(.Run(ix)))
+    v.describe_label(a.label)
+}
+
+/// This feature's part of the search page: a card per kind it has, nothing if there is none.
+pub fn Quark.tools_results(q: Quark, mut v: ui.View<Msg>) {
+    if q.tools.conversion is .Some(c) { q.card(mut v, "units") { mut v => q.conversion_draw(mut v, c) } }
+    if q.tools.result is .Some(x) { q.card(mut v, "sum") { mut v => q.result_draw(mut v, x) } }
+}
+
+fn right_line(mut v: ui.View<Msg>, key: str, text: str, t: Type, rgb: u32) {
+    v.row(key, ui.Box { justify: .End }) { mut v => let st = ink(mut v, t, rgb); v.text("t", text, st) }
+}
+
+fn Quark.result_draw(q: Quark, mut v: ui.View<Msg>, x: f64) {
+    let t = q.theme
+    let press = v.style(ui.Style { pressed_bg: .Some(color(t.on_surface, 0.1)) })
+    let answer = q.tools.signs.result(x)
+    v.col("in", ui.Box { gap: 4.0, pad: ui.Insets.all(16.0), style: press }) { mut v =>
+        words(mut v, "term", pretty_term(q.tools.term), .Label, t.secondary)
+        right_line(mut v, "x", "= $answer", .Title, t.on_surface)
+        let whole = based(q.tools.term) is .Some(_)
+        if !whole { whole = q.tools.term.len() > 0; for i in 0..q.tools.term.len() { if !is_digit(q.tools.term.byte(i)) { whole = false } } }
+        if whole {
+            let n = std.f64.clamp(x, 0.0, 2147483647.0).to_u64()
+            right_line(mut v, "b", "${in_base(n, 2, 4)} \u{2082}", .Body, t.on_surface_variant)
+            right_line(mut v, "h", "${in_base(n, 16, 2)} \u{2081}\u{2086}", .Body, t.on_surface_variant)
+            right_line(mut v, "o", "${in_base(n, 8, 3)} \u{2088}", .Body, t.on_surface_variant)
+        }
+    }
+    let plain = Signs { group: "" }.fixed(x, 0, 12, false)
+    v.on_right_click(.Tools(.Copy(plain)))
+    v.describe_label("= $answer")
+}
+
+fn Quark.conversion_draw(q: Quark, mut v: ui.View<Msg>, c: Conversion) {
+    let t = q.theme
+    v.row("head", ui.Box { align: .Center, gap: 16.0, pad: ui.Insets { left: 16.0, top: 16.0, right: 18.0, bottom: 12.0 } }) { mut v =>
+        v.col("t", ui.Box { gap: 2.0 }) { mut v =>
+            line(mut v, "a", "${c.from.text} ${c.from.name}", .Title, t.on_surface)
+            if c.money {
+                v.row("age", ui.Box { align: .Center }) { mut v =>
+                    let st = ink(mut v, .LabelSmall, t.on_surface_variant)
+                    v.text("d", "${q.tools.date} \u{2022} ", st)
+                    let link = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(color(t.primary, 1.0)), font: ui.Font { line_height: 32.0, ..Type.font(.LabelSmall) }, pressed_bg: .Some(color(t.primary, 0.14)), radius: 4.0 })
+                    v.button_box("l", q.t("disclaimer"), .Hug, .Fixed(32.0), link, .Tools(.Disclaimer))
+                }
+            }
+        }
+        q.icon(mut v, "i", c.icon, 24.0, t.secondary)
+    }
+    let shown = if q.tools.show_all { c.to.len() } else { std.num.min(c.to.len(), 5) }
+    let press = v.style(ui.Style { pressed_bg: .Some(color(t.on_surface, 0.1)) })
+    let badge = v.style(ui.Style { bg: .Some(color(t.secondary_container, 1.0)), radius: t.shape_xs })
+    for i in 0..shown {
+        let a = c.to[i]
+        v.row_ix(i, ui.Box { min_h: 52.0, align: .Center, gap: 16.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 12.0, bottom: 8.0 }, style: press }) { mut v =>
+            v.row("n", ui.Box { w: .Hug, min_w: 48.0 }) { mut v => let st = ink(mut v, .Label, t.on_surface); v.text("t", a.text, st) }
+            words(mut v, "u", a.name, .Body, t.on_surface_variant)
+            v.row("s", ui.Box { w: .Hug, min_w: 36.0, h: .Fixed(36.0), align: .Center, justify: .Center, pad: ui.Insets.xy(6.0, 0.0), style: badge }) { mut v => let st = ink(mut v, .LabelSmall, t.on_secondary_container); v.text("t", a.symbol, st) }
+        }
+        v.on_click(.Tools(.Copy("${Signs { group: "" }.fixed(a.value, 0, 12, false)} ${a.symbol}")))
+        v.describe_label("${a.text} ${a.name}")
+    }
+    if shown < c.to.len() { v.row("all", ui.Box { justify: .End, pad: ui.Insets.xy(8.0, 4.0) }) { mut v => q.button(mut v, "b", q.t("show_all"), .Text, .Tools(.ShowAll)) } }
+}
+
 /// Pop-ups, sheets and dialogs, drawn over everything else.
-pub fn Quark.tools_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
+pub fn Quark.tools_overlay(q: Quark, mut v: ui.View<Msg>) {
+    if !q.tools.disclaimer { return }
+    q.dialog(mut v, "rates", q.t("disclaimer"), .Tools(.Disclaimer)) { mut v =>
+        words(mut v, "t", q.tf("disclaimer_currency_converter", [q.tools.date.clone()]), .Body, q.theme.on_surface_variant)
+        v.row("b", ui.Box { justify: .End }) { mut v => q.button(mut v, "ok", q.t("close"), .Text, .Tools(.Disclaimer)) }
+    }
+}
+
 /// Closes this feature's topmost overlay or inner screen; false if there was none.
-pub fn Quark.tools_back(mut _q: Quark) -> bool { false }
-/// The filter chips under the search field.
-pub fn Quark.tools_filters(_q: Quark, mut _v: ui.View<Msg>) {}
+pub fn Quark.tools_back(mut q: Quark) -> bool {
+    if q.tools.disclaimer { q.tools.disclaimer = false; return true }
+    if q.scaffold.show_filters { q.scaffold.show_filters = false; return true }
+    false
+}
+
+/// A filter's setting name, icon and text, by its name in the filter bar setting.
+fn filter_look(item: str) -> (str, str, str) {
+    match item {
+        "Apps" => ("apps", "apps_20px", "search_filter_apps"), "Files" => ("files", "description_20px", "preference_search_files")
+        "Contacts" => ("contacts", "person_20px", "preference_search_contacts"), "Events" => ("events", "today_20px", "preference_search_calendar")
+        "Shortcuts" => ("shortcuts", "mobile_arrow_up_right_20px", "preference_search_appshortcuts"), "Articles" => ("articles", "wikipedia", "preference_search_wikipedia")
+        "Websites" => ("websites", "public_20px", "preference_search_websites"), "Places" => ("places", "location_on_20px", "preference_search_locations")
+        "Tools" => ("tools", "handyman_20px", "search_filter_tools"), "HiddenResults" => ("hiddenItems", "visibility_off_20px", "preference_hidden_items")
+        _ => ("allowNetwork", "language_20px", "search_filter_online")
+    }
+}
+
+/// The filter chips, shown in place of the results.
+pub fn Quark.tools_filters(q: Quark, mut v: ui.View<Msg>) {
+    let all = q.tools.categories_on() == CATEGORIES.len()
+    q.card(mut v, "filters") { mut v =>
+        v.col("p", ui.Box { gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            for names in ["OnlineResults", "Apps,Files,Contacts,Events,Shortcuts,Articles,Websites,Places,Tools", "HiddenResults"] {
+                let part = names.split(",")
+                let widths: Vec<f32> = []
+                for n in part { let (_, _, text) = filter_look(n); widths.push(chip_width(mut v, q.t(text))) }
+                for r in flow(widths, q.bar_room() - 8.0, 8.0) {
+                    v.row(part[r.0], ui.Box { gap: 8.0 }) { mut v =>
+                        for i in r.0..r.1 {
+                            let (name, res, text) = filter_look(part[i])
+                            q.chip(mut v, name, res, q.t(text), q.filter_on(name) && !(all && one_of(CATEGORIES, name)), .Tools(.Filter(name.clone())))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn kinds(q: Quark, text: str, f: Facts) -> str { let out: Vec<str> = []; for a in q.actions_for(text, f) { out.push(a.kind.clone()) }; std.text.join(out, " ") }
+
+test "typed text gets the actions it fits" {
+    let q = Quark {}
+    q.prefs = Prefs.new()
+    q.tools_load()
+    for u in [("second", "s"), ("minute", "min"), ("hour", "h"), ("day", "d")] { q.strings.insert("unit_${u.0}_symbol", u.1.clone()) }
+    assert kinds(q, "555 123", Facts { phone: true }) == "call message contact websearch"
+    assert kinds(q, "a@b.de", Facts { email: true }) == "email contact websearch"
+    assert kinds(q, "5 min", Facts {}) == "timer websearch"
+    assert kinds(q, "30 d", Facts {}) == "calendar websearch"
+    assert kinds(q, "12:30", Facts { minutes: .Some(750) }) == "alarm websearch"
+    assert kinds(q, "wifi", Facts {}).starts_with("settings settings websearch")
+    q.tools.rows = ["{\"type\":\"url\",\"label\":\"W\",\"data\":\"https://x.y/?q=$${1}\",\"options\":\"{\\\"encoding\\\":1}\"}"]
+    assert q.actions_for("a b&\u{E4}", Facts {})[0].data == "https://x.y/?q=a+b%26%C3%A4"
+}
+
+test "filters select one, more, then all again" {
+    let q = Quark {}
+    q.prefs = Prefs.new()
+    q.filters_reset()
+    assert q.result_order()[0] == "apps" && !q.filter_on("allowNetwork")
+    q.tools.toggle("files")
+    assert q.result_order()[0] == "files" && q.result_order().len() == 9 && !q.filter_on("apps")
+    q.tools.toggle("tools")
+    assert q.result_order()[0] == "tools" && q.result_order()[1] == "files"
+    q.tools.toggle("allowNetwork")
+    q.tools.toggle("files")
+    q.tools.toggle("tools")
+    assert q.filter_on("apps") && q.filter_on("allowNetwork")
+    assert flow([50.0, 50.0, 50.0], 110.0, 8.0) == [(0u64, 2u64), (2u64, 3u64)]
+}

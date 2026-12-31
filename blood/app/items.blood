@@ -190,7 +190,7 @@ pub fn Quark.item_find(q: Quark, key: str) -> Option<Item> {
 fn Quark.app_of(q: Quark, key: str) -> Option<App> { if q.items.index.lookup(key) is .Some(i) { .Some(q.items.apps[i].clone()) } else { .None } }
 pub fn Quark.hidden_level(q: Quark, key: str) -> i64 { if q.items.records.get_view(key) is .Some(r) { r.hidden } else { 0 } }
 /// Hidden from every list and search.
-pub fn Quark.is_hidden(q: Quark, key: str) -> bool { q.hidden_level(key) >= 2 }
+pub fn Quark.is_hidden(q: Quark, key: str) -> bool { q.hidden_level(key) >= 2 && !q.filter_on("hiddenItems") }
 pub fn Quark.weight_of(q: Quark, key: str) -> f32 { if q.items.records.get_view(key) is .Some(r) { r.weight.to_f32() } else { 0.0 } }
 pub fn Quark.pinned(q: Quark, key: str) -> bool { if q.items.records.get_view(key) is .Some(r) { r.pin > 0 } else { false } }
 pub fn Quark.all_apps(q: Quark) -> Vec<Item> { let out: Vec<Item> = []; for a in q.items.apps { out.push(a.item.clone()) }; out }
@@ -256,7 +256,7 @@ pub fn package_of(key: str) -> str {
 
 /// The best result for Enter in the search field.
 pub fn Quark.best_match(q: Quark) -> Option<Item> {
-    for kind in ["apps", "shortcuts", "events", "places", "contacts", "articles", "websites", "files"] {
+    for kind in q.result_order() {
         if q.results.get_view(kind) is .Some(all) { if all.len() > 0 { return .Some(all[0].clone()) } }
     }
     .None
@@ -371,7 +371,7 @@ pub fn Quark.items_on(mut q: Quark, move m: ItemsMsg, mut _cmds: ui.Cmds<Msg>) {
         }
         .EditFavorites => q.edit_favorites()
         .ShowHidden => q.show_hidden_items()
-        .Lock { kind, on } => { let b = std.bytes.Bytes.new(); b.push_u32_le(kind); b.push_u32_le(if on { 1 } else { 0 }); q.call(LOCK, move b) }
+        .Lock { kind, on } => q.lock_profile(kind, on)
         .EditTag(t) => q.edit_tag(t)
         .DeleteTag(t) => { let _ = q.items.tags.remove(t); if q.items.tag == t { q.items.tag = "" }; q.items_save(); q.items.sheet = .None }
         .SaveTag(old) => {
@@ -393,6 +393,14 @@ pub fn Quark.items_on(mut q: Quark, move m: ItemsMsg, mut _cmds: ui.Cmds<Msg>) {
             q.items_save()
         }
     }
+}
+
+/// Locks or unlocks the work (1) or private (2) profile.
+pub fn Quark.lock_profile(mut q: Quark, kind: u32, on: bool) {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(kind)
+    b.push_u32_le(if on { 1 } else { 0 })
+    q.call(LOCK, move b)
 }
 
 /// Pinned items sorted by hand have positions above 1, highest first.
@@ -551,27 +559,26 @@ pub fn Quark.favorites_draw(q: Quark, mut v: ui.View<Msg>, key: str, rows: u64) 
     }
 }
 
-/// This feature's part of the search page: favorites and all apps while nothing is typed, matches otherwise.
-pub fn Quark.items_results(q: Quark, mut v: ui.View<Msg>) {
-    if !q.typed("query").trim().is_empty() {
-        for kind in ["apps", "shortcuts"] {
-            if q.results.get_view(kind) is .Some(all) {
-                if all.is_empty() { continue }
-                q.card(mut v, kind) { mut v =>
-                    if kind == "apps" { v.col("p", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => q.item_grid(mut v, "g", all.view_of()) } }
-                    else { for i in 0..std.num.min(all.len(), 5) { q.item_row(mut v, all[i].key, all[i]) } }
-                }
-            }
+/// Matching apps or shortcuts.
+pub fn Quark.items_found(q: Quark, mut v: ui.View<Msg>, kind: str) {
+    if q.results.get_view(kind) is .Some(all) {
+        if all.is_empty() { return }
+        q.card(mut v, kind) { mut v =>
+            if kind == "apps" { v.col("p", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => q.item_grid(mut v, "g", all.view_of()) } }
+            else { for i in 0..std.num.min(all.len(), 5) { q.item_row(mut v, all[i].key, all[i]) } }
         }
-        return
     }
+}
+
+/// Favorites and all apps, while nothing is typed.
+pub fn Quark.items_results(q: Quark, mut v: ui.View<Msg>) {
     if q.prefs.flag("favoritesEnabled") { q.card(mut v, "favs") { mut v => q.favorites_draw(mut v, "f", 0) } }
     if !q.prefs.flag("searchAllApps") { return }
     let (apps, hidden): (Vec<Item>, Vec<Item>) = ([], [])
     let split = q.prefs.flag("separateWorkProfile") && q.items.profiles.len() > 1
     for a in q.items.apps {
         if split && a.profile != q.items.tab { continue }
-        if q.hidden_level(a.item.key) > 0 { hidden.push(a.item.clone()) } else { apps.push(a.item.clone()) }
+        if q.hidden_level(a.item.key) > 0 && !q.filter_on("hiddenItems") { hidden.push(a.item.clone()) } else { apps.push(a.item.clone()) }
     }
     q.card(mut v, "apps") { mut v =>
         v.col("p", ui.Box { gap: 8.0, pad: ui.Insets.all(8.0) }) { mut v =>

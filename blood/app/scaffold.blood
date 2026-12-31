@@ -36,6 +36,8 @@ pub struct Scaffold {
     /// How far scrolling has pushed the search bar out of view.
     bar_away: f32 = 0.0
     menu: bool = false
+    /// Room the quick actions take in the search bar.
+    actions_h: std.cell.Cell<f32> = std.cell.Cell.new(0.0)
     pub show_filters: bool = false
     /// The last look sent to Java.
     look_blur: u32 = 0xFFFFFFFFu32
@@ -177,6 +179,8 @@ fn Quark.reset_page(mut q: Quark) {
     q.scaffold.glide = Glide {}
     q.scaffold.drag = .Idle
     q.scaffold.menu = false
+    q.scaffold.show_filters = false
+    q.filters_reset()
     q.scaffold.bar_away = 0.0
     q.scaffold.page_scroll.set(0)
 }
@@ -260,7 +264,7 @@ fn Quark.takes(mut q: Quark, dx: f32, dy: f32) -> bool {
 
 /// Enter in the search field.
 pub fn Quark.scaffold_submit(mut q: Quark) {
-    if q.prefs.flag("searchLaunchOnEnter") { if q.best_match() is .Some(item) { q.launch(item); return } }
+    if q.prefs.flag("searchLaunchOnEnter") { if q.best_match() is .Some(item) { q.launch(item); return }; if q.run_first_action() { return } }
     q.focus("")
 }
 
@@ -390,7 +394,7 @@ fn Quark.bar_hidden(q: Quark) -> bool { q.prefs.text("searchBarStyle") == "Hidde
 /// Room the system bars and the search bar take from a page.
 fn Quark.page_pad(q: Quark, bar: bool) -> ui.Insets {
     let low = q.prefs.flag("searchBarBottom")
-    let room = if bar { BAR_H + 16.0 + if q.scaffold.show_filters { 48.0 } else { 0.0 } } else { 8.0 }
+    let room = if bar { BAR_H + 16.0 + if q.page == .Search { q.scaffold.actions_h.get() } else { 0.0 } } else { 8.0 }
     ui.Insets { left: 8.0 + q.edges.left, right: 8.0 + q.edges.right, top: q.edges.top + if low { 8.0 } else { room }, bottom: q.edges.bottom + if low { room } else { 8.0 } }
 }
 
@@ -416,11 +420,22 @@ fn Quark.home_draw(q: Quark, mut v: ui.View<Msg>) {
 }
 
 fn Quark.search_draw(q: Quark, mut v: ui.View<Msg>) {
+    q.scaffold.actions_h.set(q.actions_height(mut v))
     v.scroll("s", ui.Box.fill()) { mut v =>
         v.row("mid", ui.Box { justify: .Center }) { mut v =>
             v.col("in", ui.Box { gap: 8.0, max_w: 916.0, min_h: q.height, justify: if q.prefs.flag("searchResultsReversed") { .End } else { .Start }, pad: q.page_pad(true) }) { mut v =>
-                if q.prefs.flag("searchResultsReversed") { q.online_results(mut v); q.local_results(mut v); q.tools_results(mut v); q.items_results(mut v) }
-                else { q.items_results(mut v); q.tools_results(mut v); q.local_results(mut v); q.online_results(mut v) }
+                if q.scaffold.show_filters { q.tools_filters(mut v); return }
+                if q.typed("query").trim().is_empty() { q.items_results(mut v); return }
+                let order = q.result_order()
+                if q.prefs.flag("searchResultsReversed") { order.reverse() }
+                for kind in order {
+                    match kind {
+                        "apps" | "shortcuts" => q.items_found(mut v, kind)
+                        "tools" => q.tools_results(mut v)
+                        "events" | "contacts" | "files" => q.local_results(mut v, kind)
+                        _ => q.online_results(mut v, kind)
+                    }
+                }
             }
         }
     }
@@ -467,8 +482,7 @@ fn Quark.bar_draw(q: Quark, mut v: ui.View<Msg>) {
     v.col("bar", ui.Box { align: .Center, justify: if low { .End } else { .Start }, pad: ui.Insets { left: 8.0 + q.edges.left, right: 8.0 + q.edges.right, top: q.edges.top + 8.0 - if low { 0.0 } else { q.scaffold.bar_away }, bottom: q.edges.bottom + 8.0 - if low { q.scaffold.bar_away } else { 0.0 } }, ..ui.Box.fill() }) { mut v =>
         let card = v.style(ui.Style { bg: .Some(color(t.surface_container_high, if clear { 0.0 } else { 1.0 })), radius: t.shape_m, clip_children: true, shadow_blur: if !clear && !q.scaffold.at_top { 8.0 } else { 0.0 }, shadow_dy: 2.0, shadow_alpha: if !clear && !q.scaffold.at_top { 0.3 } else { 0.0 }, opacity: if style == "Hidden" { q.scaffold.at } else { 1.0 } })
         v.col("card", ui.Box { max_w: 900.0, style: card }) { mut v =>
-            let filters = open && q.scaffold.show_filters
-            if filters && low { q.filters_draw(mut v) }
+            if open && low { q.actions_draw(mut v) }
             v.row("row", ui.Box { h: .Fixed(BAR_H), align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
                 q.icon(mut v, "i", "search_24px", 24.0, ink_rgb)
                 if open {
@@ -482,7 +496,7 @@ fn Quark.bar_draw(q: Quark, mut v: ui.View<Msg>) {
                 }
                 q.icon_button(mut v, "more", "more_vert_24px", q.t("action_more_actions"), ink_rgb, .Scaffold(.Menu))
             }
-            if filters && !low { q.filters_draw(mut v) }
+            if open && !low { q.actions_draw(mut v) }
         }
     }
 }
@@ -501,8 +515,6 @@ fn Quark.menu_draw(q: Quark, mut v: ui.View<Msg>) {
         }
     }
 }
-
-fn Quark.filters_draw(q: Quark, mut v: ui.View<Msg>) { v.row("filters", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => q.tools_filters(mut v) } }
 
 test "swipes open pages and the opposite way closes them" {
     let q = Quark { width: 400.0, height: 800.0 }

@@ -1,0 +1,525 @@
+/// Arithmetic, number formats, units and currencies behind the tools results. No drawing here.
+namespace quark
+
+// Calculator
+
+struct Calc { s: str, at: u64 = 0, bad: bool = false, depth: u32 = 0 }
+
+fn Calc.peek(c: Calc) -> u8 { if c.at < c.s.len() { c.s.byte(c.at) } else { 0u8 } }
+fn Calc.space(mut c: Calc) { while c.peek() == ' ' { c.at += 1 } }
+/// Takes `op` if it comes next.
+fn Calc.eat(mut c: Calc, op: str) -> bool {
+    c.space()
+    if !has_at(c.s, c.at, op) { return false }
+    c.at += op.len()
+    true
+}
+/// Compares bytes, because `at` may be inside a longer character.
+fn has_at(s: str, at: u64, part: str) -> bool {
+    if at + part.len() > s.len() { return false }
+    for i in 0..part.len() { if s.byte(at + i) != part.byte(i) { return false } }
+    true
+}
+pub fn one_of(all: [str], one: str) -> bool { for a in all { if a == one { return true } }; false }
+fn truth(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+
+fn Calc.any(mut c: Calc) -> f64 {
+    let x = c.all()
+    while c.eat("||") || c.eat("|") { let y = c.all(); x = truth(x != 0.0 || y != 0.0) }
+    x
+}
+fn Calc.all(mut c: Calc) -> f64 {
+    let x = c.compare()
+    while c.eat("&&") || c.eat("&") { let y = c.compare(); x = truth(x != 0.0 && y != 0.0) }
+    x
+}
+fn Calc.compare(mut c: Calc) -> f64 {
+    let x = c.sum()
+    while true {
+        if c.eat("!=") || c.eat("<>") { let y = c.sum(); x = truth(x != y) }
+        else if c.eat("<=") { let y = c.sum(); x = truth(x <= y) }
+        else if c.eat(">=") { let y = c.sum(); x = truth(x >= y) }
+        else if c.eat("==") || c.eat("=") { let y = c.sum(); x = truth(x == y) }
+        else if c.eat("<") { let y = c.sum(); x = truth(x < y) }
+        else if c.eat(">") { let y = c.sum(); x = truth(x > y) }
+        else { return x }
+    }
+    x
+}
+fn Calc.sum(mut c: Calc) -> f64 {
+    let x = c.product()
+    while true {
+        if c.eat("+") { x += c.product() } else if c.eat("-") || c.eat("\u{2212}") { x -= c.product() } else { return x }
+    }
+    x
+}
+fn Calc.product(mut c: Calc) -> f64 {
+    let x = c.sign()
+    while !c.bad {
+        if c.eat("*") || c.eat("\u{D7}") { x = x * c.sign() }
+        else if c.eat("/") || c.eat("\u{F7}") { x = x / c.sign() }
+        else if c.eat("#") { x = modulo(x, c.sign()) }
+        else {
+            // 2pi and 2(3+4) multiply.
+            c.space()
+            let n = c.peek()
+            if n == '(' || is_letter(n) { x = x * c.power() } else { return x }
+        }
+    }
+    x
+}
+fn modulo(x: f64, y: f64) -> f64 { x - y * std.f64.trunc(x / y) }
+fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn Calc.sign(mut c: Calc) -> f64 {
+    if c.eat("-") || c.eat("\u{2212}") { return c.deeper { mut c => 0.0 - c.sign() } }
+    if c.eat("+") { return c.deeper { mut c => c.sign() } }
+    c.power()
+}
+/// Runs one nested level; far too many of them are an error instead of a stack overflow.
+fn Calc.deeper(mut c: Calc, f: |mut Calc| -> f64) -> f64 {
+    if c.depth >= 60 { c.bad = true; return 0.0 }
+    c.depth += 1
+    let x = f(mut c)
+    c.depth -= 1
+    x
+}
+fn Calc.power(mut c: Calc) -> f64 {
+    let x = c.atom()
+    while !c.bad {
+        // "!=" compares.
+        c.space()
+        if c.peek() == '!' && !(c.at + 1 < c.s.len() && c.s.byte(c.at + 1) == '=') { c.at += 1; x = factorial(x) }
+        else if c.eat("%") { x = x / 100.0 }
+        else { break }
+    }
+    if c.eat("^") { let y = c.deeper { mut c => c.sign() }; return std.f64.pow(x, y) }
+    x
+}
+fn factorial(x: f64) -> f64 {
+    if x < 0.0 || x != std.f64.floor(x) { return std.f64.NAN }
+    if x > 170.0 { return std.f64.INFINITY }
+    let (out, i): (f64, f64) = (1.0, 2.0)
+    while i <= x { out = out * i; i += 1.0 }
+    out
+}
+
+/// The end of the digits, point and exponent starting at `at`.
+fn number_end(s: str, move at: u64) -> u64 {
+    while at < s.len() && (is_digit(s.byte(at)) || s.byte(at) == '.') { at += 1 }
+    if at < s.len() && (s.byte(at) == 'e' || s.byte(at) == 'E') {
+        let e = at + 1
+        if e < s.len() && (s.byte(e) == '-' || s.byte(e) == '+') { e += 1 }
+        if e < s.len() && is_digit(s.byte(e)) { while e < s.len() && is_digit(s.byte(e)) { e += 1 }; return e }
+    }
+    at
+}
+
+fn Calc.atom(mut c: Calc) -> f64 {
+    c.space()
+    let b = c.peek()
+    if is_digit(b) || b == '.' {
+        let from = c.at
+        c.at = number_end(c.s, from)
+        return std.num.parse_f64(c.s[from..c.at]) catch { std.Malformed => { c.bad = true; 0.0 } }
+    }
+    if c.eat("(") {
+        let x = c.deeper { mut c => c.any() }
+        if !c.eat(")") { c.bad = true }
+        return x
+    }
+    if c.eat("\u{3C0}") { return std.f64.PI }
+    let from = c.at
+    while is_letter(c.peek()) || (c.at > from && is_digit(c.peek())) { c.at += 1 }
+    let name = std.text.lower(c.s[from..c.at].clone())
+    if name.is_empty() { c.bad = true; return 0.0 }
+    if name == "pi" { return std.f64.PI }
+    if name == "e" { return std.f64.E }
+    if !c.eat("(") { c.bad = true; return 0.0 }
+    let args: Vec<f64> = []
+    while !c.bad { args.push(c.deeper { mut c => c.any() }); if !c.eat(",") { break } }
+    if !c.eat(")") { c.bad = true }
+    if c.bad { return 0.0 }
+    if call(name, args) is .Some(x) { x } else { c.bad = true; 0.0 }
+}
+
+fn call(name: str, a: [f64]) -> Option<f64> {
+    let x = a[0]
+    if a.len() == 1 {
+        return .Some(match name {
+            "sin" => std.f64.sin(x), "cos" => std.f64.cos(x), "tan" | "tg" => std.f64.tan(x)
+            "asin" | "arcsin" => std.f64.asin(x), "acos" | "arccos" => std.f64.acos(x), "atan" | "arctan" => std.f64.atan(x)
+            "sinh" => std.f64.sinh(x), "cosh" => std.f64.cosh(x), "tanh" => std.f64.tanh(x)
+            "ln" => std.f64.ln(x), "log2" => std.f64.log2(x), "log10" | "lg" | "log" => std.f64.log10(x), "exp" => std.f64.exp(x)
+            "sqrt" => std.f64.pow(x, 0.5), "cbrt" => std.f64.cbrt(x), "abs" => std.f64.abs(x), "sgn" => if x == 0.0 { 0.0 } else { std.f64.signum(x) }
+            "floor" => std.f64.floor(x), "ceil" => std.f64.ceil(x), "round" => std.f64.round(x), "fact" => factorial(x)
+            "rad" => x * std.f64.PI / 180.0, "deg" => x * 180.0 / std.f64.PI, "min" | "max" | "add" => x
+            _ => { return .None }
+        })
+    }
+    let y = a[1]
+    if a.len() == 2 {
+        let two = match name {
+            "log" => std.f64.ln(y) / std.f64.ln(x), "root" => std.f64.pow(y, 1.0 / x), "mod" => modulo(x, y), "pow" => std.f64.pow(x, y)
+            "round" => { let k = std.f64.pow(10.0, y); std.f64.round(x * k) / k }
+            _ => std.f64.NAN
+        }
+        if one_of(["log", "root", "mod", "pow", "round"], name) { return .Some(two) }
+    }
+    if name != "min" && name != "max" && name != "add" { return .None }
+    let out = x
+    for i in 1..a.len() { out = match name { "min" => std.f64.min(out, a[i]), "max" => std.f64.max(out, a[i]), _ => out + a[i] } }
+    .Some(out)
+}
+
+/// The value of `text` in base 2, 8 or 16 when it is written with a prefix: 0b, 0 or 0x.
+fn based(text: str) -> Option<(u64, u64)> {
+    let (base, from): (u64, u64) = if text.starts_with("0x") { (16, 2) } else if text.starts_with("0b") { (2, 2) } else if text.starts_with("0") { (8, 1) } else { return .None }
+    if text.len() <= from { return .None }
+    let n: u64 = 0
+    for i in from..text.len() {
+        let b = text.byte(i)
+        let d: u64 = if is_digit(b) { (b - '0').to_u64() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u64() + 10 } else if b >= 'A' && b <= 'F' { (b - 'A').to_u64() + 10 } else { 99 }
+        if d >= base { return .None }
+        n = n * base + d
+        if n > 0x7FFFFFFF { return .None }
+    }
+    .Some((n, base))
+}
+
+/// The result of a calculation; `.None` if the text is not one.
+pub fn calculate(text: str) -> Option<f64> {
+    if based(text) is .Some(p) { return .Some(p.0.to_f64()) }
+    // A word is a search, not a sum: "e" would otherwise be 2.718.
+    let math = std.text.lower(text) == "pi" || text == "\u{3C0}"
+    for i in 0..text.len() { if is_digit(text.byte(i)) { math = true } }
+    if !math { return .None }
+    if run(text) is .Some(x) { return .Some(x) }
+    // Decimal comma, arguments separated by semicolons.
+    run(std.text.replace(std.text.replace(text, ",", "."), ";", ","))
+}
+
+fn run(text: str) -> Option<f64> {
+    let c = Calc { s: text.clone() }
+    let x = c.any()
+    c.space()
+    if c.bad || c.at < c.s.len() { .None } else { .Some(x) }
+}
+
+/// The typed term with proper operators.
+pub fn pretty_term(term: str) -> str {
+    if based(term) is .Some(p) {
+        return match p.1 { 16 => "${std.text.upper(term[2..].clone())}\u{2081}\u{2086}", 2 => "${term[2..]}\u{2082}", _ => "${term[1..]}\u{2088}" }
+    }
+    let s = std.text.replace(term, " ", "")
+    for r in [("&&", "&"), ("||", "|"), ("<>", "!="), ("==", "=")] { s = std.text.replace(s, r.0, r.1) }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let hit = false
+        for r in [("!=", "\u{2260}"), (">=", "\u{2265}"), ("<=", "\u{2264}"), ("pi", "\u{3C0}"), ("*", "\u{D7}"), ("-", "\u{2212}"), ("/", "\u{2215}"), ("+", "+"), ("&", "\u{2227}"), ("|", "\u{2228}"), ("=", "="), ("<", "<"), (">", ">")] {
+            if hit || !has_at(s, i, r.0) { continue }
+            // Signs belong to their number: at the start, after another operator, in 1e-5.
+            out.push(if r.0 == "pi" || i == 0 || s.byte(i - 1) == '(' { r.1 } else { " ${r.1} " })
+            i += r.0.len()
+            hit = true
+        }
+        if !hit { let from = i; i += 1; while i < s.len() && (s.byte(i) & 0xC0u8) == 0x80u8 { i += 1 }; out.push(s[from..i]) }
+    }
+    out
+}
+
+/// A whole number in another base, zero-padded into groups of `group` digits.
+pub fn in_base(n: u64, base: u64, group: u64) -> str {
+    let digits: Vec<u8> = []
+    let left = n
+    while left > 0 || digits.is_empty() || digits.len() % group != 0 { digits.push("0123456789ABCDEF".byte(left % base)); left = left / base }
+    let out = ""
+    for i in 0..digits.len() {
+        let at = digits.len() - 1 - i
+        out.push("0123456789ABCDEF"[hex_ix(digits[at])..hex_ix(digits[at]) + 1])
+        if at > 0 && at % group == 0 { out.push(" ") }
+    }
+    out
+}
+fn hex_ix(b: u8) -> u64 { if is_digit(b) { (b - '0').to_u64() } else { (b - 'A').to_u64() + 10 } }
+
+// Number formats
+
+/// The phone language's signs.
+pub struct Signs { pub point: str = ".", pub group: str = "," }
+
+/// At most `most` and at least `least` decimals, thousands grouped if asked.
+pub fn Signs.fixed(g: Signs, x: f64, least: u64, most: u64, grouped: bool) -> str {
+    if std.f64.is_nan(x) { return "NaN" }
+    if !std.f64.is_finite(x) { return if x > 0.0 { "\u{221E}" } else { "-\u{221E}" } }
+    let s = std.text.fmt_f64_fixed(std.f64.abs(x), most)
+    let dot = s.find(".") catch { NotFound => s.len() }
+    let end = s.len()
+    if dot < s.len() {
+        while end > dot + 1 + least && s.byte(end - 1) == '0' { end -= 1 }
+        if end == dot + 1 { end = dot }
+    }
+    let out = ""
+    let zero = true
+    for i in 0..end { let b = s.byte(i); if b != '0' && b != '.' { zero = false } }
+    if x < 0.0 && !zero { out.push("-") }
+    for i in 0..dot { if grouped && i > 0 && (dot - i) % 3 == 0 { out.push(g.group) }; out.push(s[i..i + 1]) }
+    if end > dot { out.push(g.point); out.push(s[dot + 1..end]) }
+    out
+}
+
+/// Scientific, like 1.5E9.
+pub fn Signs.sci(g: Signs, x: f64, most: u64) -> str {
+    if x == 0.0 || !std.f64.is_finite(x) { return g.fixed(x, 0, most, false) }
+    let e = std.f64.floor(std.f64.log10(std.f64.abs(x)))
+    // In two steps, because 10^-310 is not a normal number.
+    let half = std.f64.trunc(e / 2.0)
+    let m = x / std.f64.pow(10.0, half) / std.f64.pow(10.0, e - half)
+    let text = g.fixed(m, 0, most, false)
+    if text == "10" || text == "-10" { text = if x < 0.0 { "-1" } else { "1" }; e += 1.0 }
+    "${text}E${e.to_i64()}"
+}
+
+pub fn Signs.result(g: Signs, x: f64) -> str {
+    let a = std.f64.abs(x)
+    if x != 0.0 && (a > 1e12 || a < 1e-5) { g.sci(x, 6) } else { g.fixed(x, 0, 6, true) }
+}
+
+fn Signs.amount(g: Signs, x: f64) -> str {
+    let a = std.f64.abs(x)
+    if x != 0.0 && (a > 1e5 || a < 1e-3) { g.sci(x, 3) } else { g.fixed(x, 0, 3, false) }
+}
+
+// Units
+
+/// A dimension: its icon, then units as string name and how many make up the base unit.
+struct Dimension { icon: str, units: Vec<(str, f64)> }
+
+fn dimensions() -> Vec<Dimension> {
+    let (lb, inch, cuin, gal, imp): (f64, f64, f64, f64, f64) = (453.59237, 2.54, 61023.74409473228, 264.1720523581484, 219.9692482990878)
+    [
+        Dimension { icon: "weight_24px", units: [("kilogram", 1.0), ("gram", 1000.0), ("metric_ton", 0.001), ("long_ton", 1000.0 / (lb * 2240.0)), ("stone", 1000.0 / (lb * 14.0)), ("pound", 1000.0 / lb), ("ounce", 16000.0 / lb), ("short_ton", 1000.0 / (lb * 2000.0))] }
+        Dimension { icon: "straighten_24px", units: [("meter", 1.0), ("kilometer", 0.001), ("decimeter", 10.0), ("centimeter", 100.0), ("millimeter", 1000.0), ("inch", 100.0 / inch), ("foot", 100.0 / (inch * 12.0)), ("yard", 100.0 / (inch * 36.0)), ("mile", 100.0 / (inch * 63360.0)), ("nautic_mile", 1.0 / 1852.0)] }
+        Dimension { icon: "hard_disk_24px", units: [("byte", 1.0), ("kilobyte", 1e-3), ("megabyte", 1e-6), ("gigabyte", 1e-9), ("terabyte", 1e-12), ("kibibyte", 1.0 / 1024.0), ("mebibyte", 1.0 / 1048576.0), ("gibibyte", 1.0 / 1073741824.0), ("tebibyte", 1.0 / 1099511627776.0), ("bit", 8.0), ("kilobit", 8e-3), ("megabit", 8e-6), ("gigabit", 8e-9), ("terabit", 8e-12)] }
+        Dimension { icon: "schedule_24px", units: [("second", 1.0), ("millisecond", 1000.0), ("minute", 1.0 / 60.0), ("hour", 1.0 / 3600.0), ("day", 1.0 / 86400.0), ("year", 1.0 / 31557600.0)] }
+        Dimension { icon: "speed_24px", units: [("meter_per_second", 1.0), ("kilometer_per_hour", 3.6), ("mile_per_hour", 3600.0 / 1609.344), ("knot", 3600.0 / 1852.0)] }
+        Dimension { icon: "square_foot_24px", units: [("sqkilometer", 1e-6), ("hectare", 1e-4), ("sqmeter", 1.0), ("sqcentimeter", 1e4), ("sqmillimeter", 1e6), ("sqinch", 1e4 / (inch * inch)), ("sqfoot", 1e4 / (inch * inch * 144.0)), ("sqyard", 1e4 / (inch * inch * 1296.0)), ("acre", 1e4 / (inch * inch * 144.0 * 43560.0))] }
+        Dimension { icon: "device_thermostat_24px", units: [("degree_celsius", 0.0), ("degree_fahrenheit", 0.0), ("kelvin", 0.0)] }
+        Dimension { icon: "deployed_code_24px", units: [("cubic_meter", 1.0), ("cubic_centimeter", 1e6), ("cubic_millimeter", 1e9), ("liter", 1000.0), ("milliliter", 1e6), ("cubic_inch", cuin), ("cubic_foot", cuin / 1728.0), ("cubic_yard", cuin / 46656.0), ("gallon_us", gal), ("pint_us", gal * 8.0), ("cup", gal * 16.0), ("fluid_ounce_us", gal * 128.0), ("tablespoon", gal * 256.0), ("teaspoon", gal * 768.0), ("gallon_imp", imp), ("pint_imp", imp * 8.0), ("fluid_ounce_imp", imp * 128.0)] }
+    ]
+}
+
+fn change(x: f64, from: (str, f64), to: (str, f64)) -> f64 {
+    if from.1 != 0.0 { return x * to.1 / from.1 }
+    let c = match from.0 { "kelvin" => x - 273.15, "degree_fahrenheit" => (x - 32.0) * 5.0 / 9.0, _ => x }
+    match to.0 { "kelvin" => c + 273.15, "degree_fahrenheit" => c * 9.0 / 5.0 + 32.0, _ => c }
+}
+
+pub struct Amount { pub value: f64, pub symbol: str, pub name: str, pub text: str }
+/// `money` results say how old the rates are.
+pub struct Conversion { pub icon: str, pub money: bool = false, pub from: Amount, pub to: Vec<Amount> }
+
+/// "5 km", "5 km > mi" or "5km->mi": the number, its unit and the wanted unit or "".
+fn read_amount(text: str) -> Option<(f64, str, str)> {
+    let s = text.trim()
+    let at: u64 = 0
+    if at < s.len() && (s.byte(at) == '-' || s.byte(at) == '+') { at += 1 }
+    let from = at
+    while at < s.len() && (is_digit(s.byte(at)) || s.byte(at) == '.' || s.byte(at) == ',') { at += 1 }
+    if at == from { return .None }
+    // 5e3 m is 5000 m, but the e of 5eur is not an exponent.
+    at = number_end(s, at)
+    let n = std.text.replace(s[from..at].clone(), ",", ".")
+    let x = std.num.parse_f64(n) catch { std.Malformed => return .None }
+    let rest = s[at..].clone()
+    let (unit, wanted) = (rest.clone(), "")
+    let cut = rest.find(">") catch { NotFound => rest.len() }
+    if cut < rest.len() {
+        unit = rest[..cut].clone()
+        if unit.ends_with("-") { unit = unit[..unit.len() - 1].clone() }
+        wanted = rest[cut + 1..].trim()
+    }
+    let unit = unit.trim()
+    if unit.is_empty() { return .None }
+    .Some((if s.byte(0) == '-' { 0.0 - x } else { x }, unit, wanted))
+}
+
+pub fn Quark.convert(q: Quark, text: str) -> Option<Conversion> {
+    if read_amount(text) is .Some(p) {
+        let (x, unit, wanted) = p
+        for d in dimensions() {
+            let (from, to) = (q.unit_ix(d, unit), q.unit_ix(d, wanted))
+            if from < d.units.len() && (wanted.is_empty() || to < d.units.len()) {
+                let out: Vec<Amount> = []
+                for i in 0..d.units.len() { if if wanted.is_empty() { i != from } else { i == to } { out.push(q.amount(change(x, d.units[from], d.units[i]), d.units[i].0)) } }
+                return .Some(Conversion { icon: d.icon.clone(), from: q.amount(x, d.units[from].0), to: move out })
+            }
+        }
+        if q.prefs.flag("unitConverterCurrencies") { return q.exchange(x, unit, wanted) }
+    }
+    .None
+}
+
+fn Quark.unit_ix(q: Quark, d: Dimension, symbol: str) -> u64 {
+    for i in 0..d.units.len() { if q.t("unit_${d.units[i].0}_symbol") == symbol { return i } }
+    d.units.len()
+}
+
+fn Quark.amount(q: Quark, value: f64, unit: str) -> Amount {
+    Amount { value, symbol: q.t("unit_${unit}_symbol"), name: q.plural("unit_$unit", std.f64.round(std.f64.clamp(std.f64.abs(value), 0.0, 1e15)).to_u64()), text: q.tools.signs.amount(value) }
+}
+
+/// The form of a text with a count (`<plurals>` in the old app) that the phone's language uses for `n`.
+pub fn Quark.plural(q: Quark, name: str, n: u64) -> str {
+    let form = plural_form(q.system.locale, n)
+    q.strings.lookup("$name#$form") ?? q.t("$name#other")
+}
+
+fn plural_form(locale: str, n: u64) -> str {
+    let end = locale.find("-") catch { NotFound => locale.len() }
+    let (ten, hundred) = (n % 10, n % 100)
+    let teen = hundred >= 11 && hundred <= 14
+    match locale[..end].clone() {
+        "ja" | "zh" | "ko" | "vi" | "th" | "in" | "id" | "ms" => "other"
+        "fr" | "pt" | "hi" | "bn" | "fa" => if n <= 1 { "one" } else { "other" }
+        "ru" | "uk" | "be" => if ten == 1 && !teen { "one" } else if ten >= 2 && ten <= 4 && !teen { "few" } else { "many" }
+        "sr" | "hr" | "bs" => if ten == 1 && !teen { "one" } else if ten >= 2 && ten <= 4 && !teen { "few" } else { "other" }
+        "pl" => if n == 1 { "one" } else if ten >= 2 && ten <= 4 && !teen { "few" } else { "many" }
+        "cs" | "sk" => if n == 1 { "one" } else if n >= 2 && n <= 4 { "few" } else { "other" }
+        "lt" => if ten == 1 && !(hundred >= 11 && hundred <= 19) { "one" } else if ten >= 2 && !(hundred >= 11 && hundred <= 19) { "few" } else { "other" }
+        "ro" => if n == 1 { "one" } else if n == 0 || (hundred >= 1 && hundred <= 19) { "few" } else { "other" }
+        "sl" => match hundred { 1 => "one", 2 => "two", 3 | 4 => "few", _ => "other" }
+        "ar" => if n == 0 { "zero" } else if n == 1 { "one" } else if n == 2 { "two" } else if hundred >= 3 && hundred <= 10 { "few" } else if hundred >= 11 { "many" } else { "other" }
+        "iw" | "he" => if n == 1 { "one" } else if n == 2 { "two" } else { "other" }
+        _ => if n == 1 { "one" } else { "other" }
+    }
+}
+
+// Currencies
+
+/// One currency: units per euro, and what Java knows about it.
+pub struct Money { pub code: str, pub rate: f64, pub digits: u64 = 2, pub one: str = "", pub other: str = "" }
+
+/// The European Central Bank's daily list: its date and the rates, the euro first.
+pub fn read_rates(xml: str) -> (str, Vec<Money>) {
+    let out: Vec<Money> = [Money { code: "EUR", rate: 1.0 }]
+    let date = ""
+    for cube in xml.split("<Cube") {
+        if date.is_empty() { date = attribute(cube, "time") }
+        let (code, rate) = (attribute(cube, "currency"), std.num.parse_f64(attribute(cube, "rate")) catch { std.Malformed => 0.0 })
+        if !code.is_empty() && rate > 0.0 { out.push(Money { code, rate }) }
+    }
+    (date, move out)
+}
+
+fn attribute(tag: str, name: str) -> str {
+    let at = (tag.find("$name=") catch { NotFound => return "" }) + name.len() + 1
+    if at >= tag.len() { return "" }
+    let quote = tag.byte(at)
+    let end = at + 1
+    while end < tag.len() && tag.byte(end) != quote { end += 1 }
+    tag[at + 1..end].clone()
+}
+
+/// The ISO code for a sign such as € in the user's country.
+fn iso_code(symbol: str, own: str) -> str {
+    let dollars = ["AUD", "BBD", "BMD", "BND", "BSD", "BZD", "CAD", "FJD", "GYD", "HKD", "JMD", "KID", "KYD", "LRD", "NAD", "NZD", "SBD", "SGD", "SRD", "TTD", "TVD", "TWD", "USD", "XCD", "ARS", "CLP", "COP", "CUP", "DOP", "MXN", "UYU"]
+    let pounds = ["EGP", "FKP", "GBP", "GIP", "SHP", "SDG", "SYP"]
+    let nordic = one_of(["NOK", "SEK", "DKK", "ISK"], own)
+    match symbol {
+        "\u{20AC}" => "EUR", "$$" => if one_of(dollars, own) { own.clone() } else { "USD" }, "\u{A3}" => if one_of(pounds, own) { own.clone() } else { "GBP" }
+        "\u{A5}" => if own == "CNY" { "CNY" } else { "JPY" }, "\u{20A9}" => if own == "KPW" { "KPW" } else { "KRW" }
+        "kr" => if nordic { own.clone() } else { "SEK" }, "kr." => if nordic { own.clone() } else { "DKK" }, "Kr" => if nordic { own.clone() } else { "ISK" }
+        "z\u{142}" => "PLN", "K\u{10D}" => "CZK", "\u{20B4}" => "UAH", "\u{20BD}" => "RUB", "Ft" => "HUF", "\u{20AA}" => "ILS", "\u{20BA}" => "TRY"
+        "R$$" => "BRL", "\u{20B1}" => "PHP", "\u{E3F}" => "THB", "\u{20B9}" => "INR"
+        _ => std.text.upper(symbol)
+    }
+}
+
+fn Quark.money(q: Quark, m: Money, value: f64) -> Amount {
+    let name = if value == 1.0 { m.one.clone() } else { m.other.clone() }
+    let g = q.tools.signs
+    Amount { value, symbol: m.code.clone(), name: if name.is_empty() { m.code.clone() } else { name }, text: if std.f64.abs(value) > 1e10 { g.sci(value, 3) } else { g.fixed(value, m.digits, m.digits, true) } }
+}
+
+fn Quark.exchange(q: Quark, x: f64, unit: str, wanted: str) -> Option<Conversion> {
+    let all = q.tools.rates
+    let own = if q.tools.own.is_empty() { "USD" } else { q.tools.own[0].clone() }
+    let (a, b) = (iso_code(unit, own), iso_code(wanted, own))
+    let (from, to) = (all.len(), all.len())
+    for i in 0..all.len() { if all[i].code == a { from = i }; if all[i].code == b { to = i } }
+    if from == all.len() || (!wanted.is_empty() && to == all.len()) { return .None }
+    // The user's currencies first, then the big ones, then by name.
+    let first = q.prefs.list("localeCurrencies")
+    if first.is_empty() { first = q.tools.own.clone() }
+    for c in ["USD", "EUR", "JPY", "GBP", "AUD"] { first.push(c.clone()) }
+    let rows: Vec<(u64, Amount)> = []
+    for i in 0..all.len() {
+        if if wanted.is_empty() { i == from } else { i != to } { continue }
+        let place = first.len()
+        for k in 0..first.len() { if first[k] == all[i].code { place = std.num.min(place, k) } }
+        rows.push((place, q.money(all[i], x * all[i].rate / all[from].rate)))
+    }
+    rows.sort_by({ (a: (u64, Amount), b: (u64, Amount)) -> Ordering => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.name.cmp(b.1.name) } })
+    let out: Vec<Amount> = []
+    for r in move rows { let (_, m) = move r; out.push(move m) }
+    .Some(Conversion { icon: "payments_24px", money: true, from: q.money(all[from], x), to: move out })
+}
+
+fn sum_of(text: str) -> str { if calculate(text) is .Some(x) { Signs {}.result(x) } else { "none" } }
+
+test "calculations follow the usual order and words are not sums" {
+    assert sum_of("1+2*3") == "7"
+    assert sum_of("-2^2") == "-4"
+    assert sum_of("2^3^2") == "512"
+    assert sum_of("2^-1") == "0.5"
+    assert sum_of("(1+2)*3!") == "18"
+    assert sum_of("50%") == "0.5"
+    assert sum_of("7#4") == "3"
+    assert sum_of("2pi") == "6.283185"
+    assert sum_of("2(3+4)") == "14"
+    assert sum_of("sqrt(16)+max(1,2,3)") == "7"
+    assert sum_of("log(2,8)") == "3"
+    assert sum_of("1,5+1") == "2.5"
+    assert sum_of("3 > 2") == "1"
+    assert sum_of("3!=6") == "1"
+    assert sum_of("0x1F") == "31" && sum_of("0b101") == "5" && sum_of("017") == "15"
+    assert sum_of("1234567.891") == "1,234,567.891"
+    assert sum_of("10^15") == "1E15"
+    assert sum_of("1/0") == "\u{221E}"
+    for no in ["e", "camera", "5 km", "1+", "(2", "wifi 5", "2..3", ""] { assert sum_of(no) == "none" }
+    let deep = ""
+    for _ in 0..5000 { deep.push("(") }
+    assert sum_of("1$deep") == "none"
+}
+
+test "numbers and terms are written like the old app" {
+    let g = Signs { point: ",", group: "." }
+    assert g.fixed(1234.5, 2, 2, true) == "1.234,50"
+    assert g.fixed(0.0 - 0.0001, 0, 3, false) == "0"
+    assert g.sci(1500000.0, 3) == "1,5E6"
+    assert pretty_term("2*pi - 1") == "2 \u{D7} \u{3C0} \u{2212} 1"
+    assert pretty_term("0xff") == "FF\u{2081}\u{2086}"
+    assert in_base(10, 2, 4) == "1010" && in_base(300, 16, 2) == "01 2C" && in_base(8, 8, 3) == "010"
+}
+
+test "units and currencies convert" {
+    let q = Quark {}
+    q.prefs = Prefs.new()
+    for u in [("kilometer", "km"), ("mile", "mi"), ("meter", "m"), ("degree_celsius", "\u{B0}C"), ("degree_fahrenheit", "\u{B0}F"), ("kelvin", "K")] { q.strings.insert("unit_${u.0}_symbol", u.1.clone()) }
+    q.strings.insert("unit_mile#one", "mile")
+    q.strings.insert("unit_mile#other", "miles")
+    if q.convert("5km->mi") is .Some(c) { assert c.to.len() == 1 && c.to[0].text == "3.107" && c.to[0].name == "miles" } else { assert false }
+    if q.convert("100 \u{B0}C > \u{B0}F") is .Some(c) { assert c.to[0].text == "212" } else { assert false }
+    if q.convert("5 km") is .Some(c) { assert c.to.len() == 9 } else { assert false }
+    assert q.convert("5 km > K") is .None
+    assert q.convert("km") is .None
+    let (date, rates) = read_rates("<Cube><Cube time='2026-12-30'><Cube currency='USD' rate='1.25'/><Cube currency='JPY' rate='160'/><Cube currency='X' rate='?'/></Cube></Cube>")
+    assert date == "2026-12-30" && rates.len() == 3
+    q.tools.rates = move rates
+    if q.convert("10 \u{20AC} > usd") is .Some(c) { assert c.to[0].text == "12.50" && c.money } else { assert false }
+    if q.convert("10eur") is .Some(c) { assert c.to[0].symbol == "USD" && c.to.len() == 2 } else { assert false }
+    assert plural_form("ru-RU", 22) == "few" && plural_form("pl", 12) == "many" && plural_form("en", 1) == "one"
+}

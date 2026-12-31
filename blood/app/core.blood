@@ -228,12 +228,29 @@ pub fn Quark.typed(q: Quark, name: str) -> str {
 pub fn Quark.type_in(mut q: Quark, name: str, text: str) {
     let f = if q.fields.remove(name) is .Some(old) { move old } else { Field { id: std.cell.Cell.new(0), edit: ui.android.Editor { height: 48.0, size: 16.0 } } }
     f.edit.set(text.clone(), text.len(), text.len())
+    q.tint(mut f.edit)
     q.fields.insert(name.clone(), move f)
 }
 
 /// Creates or reconfigures a field: multi-line fields use `.Message`.
 pub fn Quark.set_field(mut q: Quark, name: str, move edit: ui.android.Editor) {
+    let edit = edit
+    q.tint(mut edit)
     q.fields.insert(name.clone(), Field { id: std.cell.Cell.new(0), edit: move edit })
+}
+
+/// The text colors of Android's editor, which does not take them from the field's style.
+fn Quark.tint(q: Quark, mut e: ui.android.Editor) {
+    e.rgb = q.theme.on_surface
+    e.hint_rgb = q.theme.on_surface_variant
+    e.caret_rgb = .Some(q.theme.primary)
+}
+
+/// After the theme changed.
+pub fn Quark.tint_fields(mut q: Quark) {
+    for name in q.fields.keys_view().to_vec() {
+        if q.fields.remove(name) is .Some(f) { let f = f; q.tint(mut f.edit); q.fields.insert(name.clone(), move f) }
+    }
 }
 
 pub fn Quark.focus(mut q: Quark, name: str) { q.focus_next = .Some(name.clone()) }
