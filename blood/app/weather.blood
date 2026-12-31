@@ -1,14 +1,346 @@
-/// Weather providers, forecasts and the weather widget.
+/// The weather widget: Open-Meteo's forecast for where the phone is, or for the place in the settings.
+///
+/// The last answer is kept in `weather.json` with its time, place and the phone's names for the days.
+// shortcut: Open-Meteo only, add the old app's other providers when the settings can choose one.
 namespace quark
 
-pub struct Weather { stub: bool = false }
+pub struct Forecast {
+    pub at_s: i64, pub temp: f64, pub code: i64, pub night: bool
+    pub humidity: f64, pub rain: f64, pub chance: f64, pub wind: f64, pub clouds: f64
+}
+
+pub struct Weather {
+    pub all: Vec<Forecast> = []
+    place: str = ""
+    /// Sunday to Saturday, then the words for before and after noon.
+    names: Vec<str> = []
+    lat: str = ""
+    lon: str = ""
+    loaded_ms: i64 = 0
+    /// When the last try began, so that a failed one is not repeated at once.
+    tried_ms: i64 = 0
+    /// The time looked at; 0 is now.
+    pub pick: i64 = 0
+}
 
 @derive(Eq)
-pub enum WeatherMsg { None }
+pub enum WeatherMsg { Pick(i64), Grant, Source }
 
-pub fn Quark.weather_on(mut q: Quark, move m: WeatherMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.weather.stub = true }
-pub fn Quark.weather_load(mut q: Quark) { q.weather.stub = false }
-pub fn Quark.weather_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.weather.stub = false }
-pub fn Quark.weather_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.weather.stub = false }
-/// The weather widget's content; also linked from the clock.
-pub fn Quark.weather_draw(_q: Quark, mut _v: ui.View<Msg>) {}
+// To Java
+const LOCATE: u32 = 700
+// From Java
+const LOCATED: u32 = 700
+
+const WEATHER_FILE: str = "weather.json"
+const FORECAST_VARS: str = "temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m,cloud_cover,is_day"
+
+pub fn Quark.weather_on(mut q: Quark, move m: WeatherMsg, mut _cmds: ui.Cmds<Msg>) {
+    match m {
+        .Pick(at) => q.weather.pick = at
+        .Grant => q.ask("location")
+        .Source => q.intent("android.intent.action.VIEW", "https://open-meteo.com/", "")
+    }
+}
+
+pub fn Quark.weather_load(mut q: Quark) {
+    q.weather = Weather {}
+    if q.files.lookup(WEATHER_FILE) is .Some(text) {
+        q.weather.loaded_ms = json_int(text, "at")
+        q.weather.place = json_text(json_get(text, "place"))
+        for n in json_elements(json_get(text, "names")) { q.weather.names.push(json_text(n)) }
+        q.weather.all = read_forecasts(json_get(text, "reply"))
+    }
+    q.weather_refresh()
+}
+
+/// Asks for a new forecast if one is shown and it is an hour old. Called every minute.
+pub fn Quark.weather_refresh(mut q: Quark) {
+    let shown = false
+    for w in q.widgets.all { if w.kind == "weather" { shown = true } }
+    let auto = q.prefs.flag("weatherAutoLocation")
+    if !shown || (auto && !q.can("location")) { return }
+    // A clock set back must not keep old weather.
+    let (age, tried) = (q.system.now_ms - q.weather.loaded_ms, q.system.now_ms - q.weather.tried_ms)
+    if (age >= 0 && age < HOUR) || (tried >= 0 && tried < HOUR / 6) { return }
+    q.weather.tried_ms = q.system.now_ms
+    let from = q.prefs.json(if auto { "weatherLastLocation" } else { "weatherLocation" })
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(if auto { 1 } else { 0 })
+    put_text(mut b, json_text(json_get(from, "lat")))
+    put_text(mut b, json_text(json_get(from, "lon")))
+    q.call(LOCATE, move b)
+}
+
+pub fn Quark.weather_receive(mut q: Quark, code: u32, mut r: Reader) {
+    if code != LOCATED { return }
+    let (lat, lon, place) = (r.text(), r.text(), r.text())
+    q.weather.names = []
+    while r.more() { q.weather.names.push(r.text()) }
+    // No location yet: the old forecast stays, and the next try is in ten minutes.
+    if lat.is_empty() || lon.is_empty() { return }
+    let chosen = if q.prefs.flag("weatherAutoLocation") { "" } else { q.prefs.text("weatherLocationName") }
+    q.weather.place = if chosen.is_empty() { place } else { chosen }
+    q.weather.lat = lat.clone()
+    q.weather.lon = lon.clone()
+    q.http("weather:forecast", "GET", "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=$FORECAST_VARS&hourly=$FORECAST_VARS,precipitation_probability&wind_speed_unit=ms&timeformat=unixtime&forecast_days=7", "", "")
+}
+
+pub fn Quark.weather_http(mut q: Quark, _tag: str, status: u32, body: Vec<u8>) {
+    if status != 200 { return }
+    let text = std.text.from_utf8(body) catch { std.Malformed => return }
+    let all = read_forecasts(text)
+    if all.is_empty() { return }
+    q.weather.all = move all
+    q.weather.pick = 0
+    q.weather.loaded_ms = q.system.now_ms
+    let names: Vec<str> = []
+    for n in q.weather.names { names.push(json_quote(n)) }
+    q.save(WEATHER_FILE, "{\"at\":${q.weather.loaded_ms},\"place\":${json_quote(q.weather.place)},\"names\":${json_list(names)},\"reply\":$text}")
+    if q.prefs.flag("weatherAutoLocation") {
+        q.prefs.set_json("weatherLastLocation", "{\"lat\":${q.weather.lat},\"lon\":${q.weather.lon}}")
+        q.save_prefs()
+    }
+}
+
+fn number(raw: str) -> f64 { std.num.parse_f64(raw) catch { std.Malformed => 0.0 } }
+
+/// The weather now, then every hour after it.
+fn read_forecasts(reply: str) -> Vec<Forecast> {
+    let out: Vec<Forecast> = []
+    let now = json_get(reply, "current")
+    if json_get(now, "temperature_2m") != "null" && json_get(now, "weather_code") != "null" {
+        out.push(Forecast {
+            at_s: json_int(now, "time"), temp: number(json_get(now, "temperature_2m")), code: json_int(now, "weather_code"), night: json_get(now, "is_day") == "0"
+            humidity: number(json_get(now, "relative_humidity_2m")), rain: number(json_get(now, "precipitation")), chance: 0.0, wind: number(json_get(now, "wind_speed_10m")), clouds: number(json_get(now, "cloud_cover"))
+        })
+    }
+    let start = if out.is_empty() { 0 } else { out[0].at_s }
+    let hourly = json_get(reply, "hourly")
+    let columns: Vec<Vec<str>> = []
+    for name in ["time", "temperature_2m", "weather_code", "is_day", "relative_humidity_2m", "precipitation", "precipitation_probability", "wind_speed_10m", "cloud_cover"] { columns.push(json_elements(json_get(hourly, name))) }
+    for i in 0..columns[0].len() {
+        let at: Vec<str> = []
+        for c in columns { at.push(if i < c.len() { c[i].clone() } else { "null" }) }
+        let at_s = number(at[0]).to_i64()
+        if at_s <= start || at[1] == "null" || at[2] == "null" { continue }
+        out.push(Forecast { at_s, temp: number(at[1]), code: number(at[2]).to_i64(), night: at[3] == "0", humidity: number(at[4]), rain: number(at[5]), chance: number(at[6]), wind: number(at[7]), clouds: number(at[8]) })
+    }
+    out
+}
+
+/// Picture and text of a WMO weather code.
+fn condition(code: i64) -> (str, str) {
+    match code {
+        0 => ("clear", "clearsky"), 1 => ("clear", "fair"), 2 => ("partly", "partlycloudy"), 3 => ("cloudy", "cloudy"), 45 | 48 => ("fog", "fog")
+        51 | 53 | 56 | 61 | 80 => ("rain1", "lightrain"), 55 | 63 | 81 => ("rain2", "rain"), 65 | 82 => ("rain3", "heavyrain"), 57 | 66 | 67 => ("sleet", "sleet")
+        71 | 77 | 85 => ("snow", "lightsnow"), 73 => ("snow", "snow"), 75 | 86 => ("snow", "heavysnow"), 95 => ("storm", "thunderstorm"), 96 | 99 => ("hail", "hail")
+        _ => ("cloudy", "cloudy")
+    }
+}
+
+fn Quark.day_of(q: Quark, at_s: i64) -> i64 { (at_s + q.system.zone_offset_s.to_i64()) / 86400 }
+
+/// "17:00" or "5 PM"; with minutes when they are not zero.
+fn Quark.hour_text(q: Quark, at_s: i64) -> str {
+    let s = ((at_s + q.system.zone_offset_s.to_i64()) % 86400).to_u64()
+    let (h, m) = (s / 3600, s / 60 % 60)
+    let shown = q.shown_hour(h)
+    let half = match q.prefs.text("localeTimeFormat") { "12h" => true, "24h" => false, _ => !q.system.hour24 }
+    if !half { return "${two(shown)}:${two(m)}" }
+    let word = if q.weather.names.len() == 9 { q.weather.names[if h < 12 { 7 } else { 8 }].clone() } else if h < 12 { "AM" } else { "PM" }
+    if m == 0 { "$shown $word" } else { "$shown:${two(m)} $word" }
+}
+
+/// "us", "uk", "scientific" or "" for metric.
+fn Quark.units(q: Quark) -> str {
+    match q.prefs.text("localeMeasurementSystem") { "us" => "us", "uk" => "uk", "scientific" => "scientific", "metric" => "", _ => if q.system.locale.ends_with("GB") { "uk" } else if q.system.imperial { "us" } else { "" } }
+}
+
+fn whole(n: f64) -> i64 { if n < 0.0 { 0 - (0.5 - n).to_i64() } else { (n + 0.5).to_i64() } }
+fn Quark.degrees(q: Quark, celsius: f64) -> str { "${whole(if q.units() == "us" { celsius * 1.8 + 32.0 } else { celsius })}°" }
+fn Quark.rainfall(q: Quark, mm: f64) -> str {
+    let (n, unit, parts): (f64, str, i64) = if q.units() == "us" { (mm / 25.4, "in", 100) } else { (mm, "mm", 10) }
+    let all = whole(n * parts.to_f64())
+    let rest = all % parts
+    "${all / parts}${if rest == 0 { "" } else if parts == 100 { ".${two(rest.to_u64())}" } else { ".$rest" }} $unit"
+}
+
+/// The forecast in force at a time: the last one that has begun.
+fn Quark.forecast_at(q: Quark, at_s: i64) -> u64 {
+    let ix: u64 = 0
+    for i in 0..q.weather.all.len() { if q.weather.all[i].at_s <= at_s { ix = i } }
+    ix
+}
+
+/// At most `most` of the forecasts of a day that are not over, evenly spaced.
+fn Quark.hours_of(q: Quark, day: i64, most: u64) -> Vec<u64> {
+    let now = q.forecast_at(q.system.now_ms / 1000)
+    let all: Vec<u64> = []
+    for i in now..q.weather.all.len() { if q.day_of(q.weather.all[i].at_s) == day { all.push(i) } }
+    let step = std.num.max((all.len() + most - 1) / most, 1)
+    let out: Vec<u64> = []
+    for i in 0..all.len() { if i % step == 0 { out.push(all[i]) } }
+    out
+}
+
+/// Every day from today: its first forecast, the coldest and the warmest hour, and the worst weather by day.
+fn Quark.days(q: Quark) -> Vec<(i64, f64, f64, i64)> {
+    let out: Vec<(i64, f64, f64, i64)> = []
+    let today = q.day_of(q.system.now_ms / 1000)
+    for f in q.weather.all {
+        let day = q.day_of(f.at_s)
+        if day < today { continue }
+        let last = out.len()
+        if last == 0 || out[last - 1].0 != day {
+            // The eighth has only the few hours between the phone's midnight and Greenwich's.
+            if last == 7 { break }
+            out.push((day, f.temp, f.temp, f.code))
+            continue
+        }
+        let (_, low, high, code) = out[last - 1]
+        out[last - 1] = (day, std.num.min(low, f.temp), std.num.max(high, f.temp), if f.night { code } else { std.num.max(code, f.code) })
+    }
+    out
+}
+
+fn Quark.weather_icon(q: Quark, mut v: ui.View<Msg>, key: str, code: i64, night: bool, size: f32, on: bool) {
+    let t = q.theme
+    let (sky, cloud, rain) = if on { (t.on_secondary, t.on_secondary, t.on_secondary) }
+        else { (if night { t.outline } else { tone_of(0xF7AE00u32, if t.dark { 78.0 } else { 65.0 }) }, tone_of(t.outline, if t.dark { 70.0 } else { 55.0 }), tone_of(0x1C71D8u32, if t.dark { 65.0 } else { 50.0 })) }
+    q.image(mut v, key, "weather:${condition(code).0}:${if night { "1" } else { "0" }}:${hex6(sky)}:${hex6(cloud)}:${hex6(rain)}", size, size, 0.0)
+}
+
+fn centered(mut v: ui.View<Msg>, key: str, text: str, rgb: u32) {
+    let st = v.style(ui.Style { color: .Some(color(rgb, 1.0)), font: ui.Font { align: .Center, line_height: 16.0, ..ui.Font.sized(11.0, FACE_MEDIUM) } })
+    v.text_box(key, text, .Fill, .Fixed(16.0), st)
+}
+
+/// One time or day to pick.
+fn Quark.weather_cell(q: Quark, mut v: ui.View<Msg>, key: str, on: bool, code: i64, night: bool, lines: [str], pick: i64) {
+    let t = q.theme
+    let fg = if on { t.on_secondary } else { t.on_surface_variant }
+    let style = v.style(ui.Style { bg: .Some(color(if on { t.secondary } else { t.surface_bright }, 1.0)), radius: if on { t.shape_s } else { t.shape_xs }, pressed_bg: .Some(color(fg, 0.2)) })
+    v.col(key, ui.Box { align: .Center, gap: 2.0, pad: ui.Insets.xy(0.0, 8.0), style }) { mut v =>
+        q.weather_icon(mut v, "i", code, night, 24.0, on)
+        for i in 0..lines.len() { centered(mut v, "l$i", lines[i], fg) }
+    }
+    v.on_click(.Weather(.Pick(pick)))
+    v.describe_label("${std.text.join(lines.to_vec(), " ")}, ${q.t("weather_condition_${condition(code).1}")}")
+}
+
+fn Quark.weather_detail(q: Quark, mut v: ui.View<Msg>, res: str, text: str) {
+    v.row(res, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        q.icon(mut v, "i", res, 20.0, q.theme.secondary)
+        let st = ink(mut v, .LabelSmall, q.theme.on_surface)
+        v.text("t", text, st)
+    }
+}
+
+/// The weather widget's content.
+pub fn Quark.weather_draw(q: Quark, mut v: ui.View<Msg>, w: Widget) {
+    let t = q.theme
+    let now_s = q.system.now_ms / 1000
+    // A forecast that has run out is not weather any more.
+    if q.weather.all.is_empty() || q.weather.all[q.weather.all.len() - 1].at_s + 3600 < now_s {
+        let ask = q.prefs.flag("weatherAutoLocation") && !q.can("location")
+        v.col("none", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            words(mut v, "t", q.t(if ask { "missing_permission_auto_location" } else { "weather_no_data" }), .Body, t.on_surface)
+            if ask { q.button(mut v, "b", q.t("grant_permission"), .Tonal, .Weather(.Grant)) }
+        }
+        return
+    }
+    let ix = q.forecast_at(if q.weather.pick > 0 { q.weather.pick } else { now_s })
+    let f = q.weather.all[ix]
+    v.row("now", ui.Box { gap: 16.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.col("a", ui.Box { gap: 2.0 }) { mut v =>
+            line(mut v, "place", q.weather.place, .TitleSmall, t.on_surface)
+            line(mut v, "temp", q.degrees(f.temp), .Headline, t.on_surface)
+            words(mut v, "sky", q.t("weather_condition_${condition(f.code).1}"), .BodySmall, t.secondary)
+            line(mut v, "from", "Open-Meteo (${q.hour_text(q.weather.loaded_ms / 1000)})", .BodySmall, t.on_surface_variant)
+            v.on_click(.Weather(.Source))
+        }
+        v.col("b", ui.Box { w: .Hug, gap: 6.0, align: .End }) { mut v =>
+            q.weather_icon(mut v, "i", f.code, f.night, 56.0, false)
+            if f.chance >= 20.0 || f.rain >= 1.0 {
+                let chance = if f.chance > 0.0 { "${whole(f.chance)}%" } else { "" }
+                let amount = if f.rain >= 0.05 { q.rainfall(f.rain) } else { "" }
+                q.weather_detail(mut v, "rainy_20px", if chance.is_empty() { amount } else if amount.is_empty() { chance } else { "$chance • $amount" })
+            }
+            if f.wind >= 3.0 {
+                let (times, unit): (f64, str) = match q.units() { "us" | "uk" => (2.2369, "mph"), "scientific" => (1.0, "m/s"), _ => (3.6, "km/h") }
+                q.weather_detail(mut v, "air_20px", "${whole(f.wind * times)} $unit")
+            }
+            if f.temp >= 20.0 { q.weather_detail(mut v, "humidity_mid_20px", "${whole(f.humidity)}%") }
+            if f.clouds >= 10.0 { q.weather_detail(mut v, "cloud_20px", "${whole(f.clouds)}%") }
+        }
+    }
+    if !w.flag("showForecast", true) { return }
+    let day = q.day_of(f.at_s)
+    v.col("next", ui.Box { gap: 8.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+        v.row("hours", ui.Box { gap: 2.0 }) { mut v =>
+            let hours = q.hours_of(day, 7)
+            for i in 0..hours.len() {
+                let h = q.weather.all[hours[i]]
+                let on = hours[i] <= ix && (i + 1 == hours.len() || hours[i + 1] > ix)
+                q.weather_cell(mut v, "h${h.at_s}", on, h.code, h.night, [q.hour_text(h.at_s), q.degrees(h.temp)], h.at_s)
+            }
+        }
+        v.row("days", ui.Box { gap: 2.0 }) { mut v =>
+            for d in q.days() {
+                // 1 January 1970 was a Thursday.
+                let name = if q.weather.names.len() == 9 { q.weather.names[((d.0 + 4) % 7).to_u64()].clone() } else { "" }
+                // Noon of that day, or now for today.
+                let pick = if d.0 == q.day_of(now_s) { 0 } else { d.0 * 86400 + 43200 - q.system.zone_offset_s.to_i64() }
+                q.weather_cell(mut v, "d${d.0}", d.0 == day, d.3, false, [name, q.degrees(d.2), q.degrees(d.1)], pick)
+            }
+        }
+    }
+}
+
+test "a forecast is read, saved, grouped by the phone's days and asked for hourly" {
+    let q = Quark {}
+    q.system.now_ms = 1_798_716_700_000
+    q.system.zone_offset_s = 19800
+    q.widgets.all.push(Widget { id: "w", kind: "weather" })
+    q.weather_refresh()
+    // Nothing is asked without the permission.
+    assert q.out.is_empty()
+    q.system.granted.push("location")
+    q.weather_refresh()
+    q.weather_refresh()
+    assert q.out.len() == 1 && q.out[0].code == LOCATE
+    let b = std.bytes.Bytes.new()
+    for s in ["22.58", "88.36", "Kolkata, IN", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "am", "pm"] { put_text(mut b, s) }
+    q.weather_receive(LOCATED, mut Reader { data: std.bytes.Bytes.into_vec(move b) })
+    let (times, temps, codes, light) = ("", "", "", "")
+    for i in 0..48i64 {
+        let c = if i == 0 { "" } else { "," }
+        times.push("$c${1_798_675_200 + i * 3600}")
+        temps.push("$c${if i == 13 { "null" } else { "$i.5" }}")
+        codes.push("${c}61")
+        light.push("${c}1")
+    }
+    let reply = "{\"current\":{\"time\":1798716600,\"temperature_2m\":-8.6,\"weather_code\":2,\"is_day\":0,\"relative_humidity_2m\":74},\"hourly\":{\"time\":[$times],\"temperature_2m\":[$temps],\"weather_code\":[$codes],\"is_day\":[$light]}}"
+    let body = std.bytes.Bytes.new()
+    body.push_str(reply)
+    q.weather_http("weather:forecast", 200, std.bytes.Bytes.into_vec(move body))
+    let f = q.weather.all[q.forecast_at(q.system.now_ms / 1000)]
+    assert q.degrees(f.temp) == "-9°" && f.night && condition(f.code).1 == "partlycloudy"
+    // Hour 12 is next; 13 has no temperature.
+    assert q.weather.all[1].at_s == 1_798_718_400 && q.weather.all[2].at_s == 1_798_725_600
+    // 11:30 UTC is 17:00 in Kolkata, so its midnight falls between the hours.
+    let days = q.days()
+    assert days.len() == 3 && days[1].0 == days[0].0 + 1 && days[0].1 < -8.0 && days[2].2 == 47.5
+    assert q.hours_of(days[1].0, 7).len() <= 7 && q.hour_text(1_798_716_600) == "17:00"
+    q.system.hour24 = false
+    assert q.hour_text(1_798_716_600) == "5 pm" && q.rainfall(2.34) == "2.3 mm"
+    q.prefs = Prefs.new()
+    q.prefs.set_text("localeMeasurementSystem", "us")
+    assert q.degrees(0.0) == "32°"
+    // Answers with an error keep what is there.
+    q.weather_http("weather:forecast", 500, [])
+    assert q.weather.all.len() > 30
+    let sent = q.out.len()
+    q.weather_refresh()
+    assert q.out.len() == sent
+}

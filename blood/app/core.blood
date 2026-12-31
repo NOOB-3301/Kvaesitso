@@ -188,7 +188,7 @@ pub fn Quark.receive(mut q: Quark, code: u32, mut r: Reader) {
         let before = q.system.granted.clone()
         q.system.granted = []
         for _ in 0..r.u32() { q.system.granted.push(r.text()) }
-        if q.loaded { q.themes_apply(); if q.system.granted != before { q.local_refresh(); q.search() } }
+        if q.loaded { q.themes_apply(); if q.system.granted != before { q.local_refresh(); q.weather_refresh(); q.search() } }
     } else {
         match code / 100 {
             0 | 1 => q.scaffold_receive(code, mut r)

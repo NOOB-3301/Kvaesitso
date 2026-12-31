@@ -44,7 +44,8 @@ A box is ticked only after comparing with the old app on a device.
 
 ## 3. Widgets
 - [ ] Clock: digital 1 and 2, orbit, analog, binary, segment, empty, custom. Parts: date, alarm, battery, music, favorites, Smartspacer
-- [ ] Weather: Open-Meteo, MET Norway, OpenWeatherMap, Bright Sky, Breezy Weather, plugins
+- [x] Weather: Open-Meteo
+- [ ] Weather: MET Norway, OpenWeatherMap, Bright Sky, Breezy Weather, plugins
 - [ ] Music, calendar, notes (Markdown, linked files), favorites, third-party with resize and configure
 - [ ] Widget picker, several widget pages, feed
 
@@ -53,7 +54,8 @@ A box is ticked only after comparing with the old app on a device.
 - [ ] Color, shape, transparency and typography schemes, import and export
 - [ ] Tags, hidden items, custom names
 - [ ] App lock, crash reporter, log, debug export, licenses, easter egg
-- [ ] Backup and restore, reading old Quark backups
+- [x] Restore, reading old Quark backups
+- [ ] Backup
 - [ ] Translations
 - [ ] TalkBack
 

@@ -235,6 +235,7 @@ pub fn Quark.scaffold_go(mut q: Quark, page: Page) {
     }
     if q.page == .Settings { q.page = q.scaffold.before_settings; return }
     if page == q.page { return }
+    q.weather.pick = 0
     if page == .Home { q.settle(0.0, 0.0); return }
     // From one page straight to the other there is no home to pass.
     let beside = q.page != .Home

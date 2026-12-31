@@ -108,6 +108,7 @@ pub fn Quark.widgets_receive(mut q: Quark, code: u32, mut r: Reader) {
         q.widgets.battery = r.u32()
         q.widgets.charging = r.u32() == 1
         q.widgets.charge_minutes = r.u32()
+        q.weather_refresh()
     } else if code == SONG {
         let (title, artist, album, art) = (r.text(), r.text(), r.text(), r.text())
         q.widgets.song = Song { title, artist, album, art, playing: r.u32() == 1, at_ms: r.i64(), length_ms: r.i64(), read_ms: r.i64() }
@@ -171,6 +172,7 @@ pub fn Quark.widgets_on(mut q: Quark, move m: WidgetsMsg, mut _cmds: ui.Cmds<Msg
             q.widgets.all.push(Widget { id, kind, page })
             q.widgets.picking = .None
             q.widgets_save()
+            q.weather_refresh()
         }
         .AddHosted { key, page } => {
             q.widgets.picking = .None
@@ -494,7 +496,7 @@ pub fn Quark.widgets_draw(q: Quark, mut v: ui.View<Msg>, page: u64) {
 
 fn Quark.widget_body(q: Quark, mut v: ui.View<Msg>, w: Widget, ix: u64) {
     match w.kind {
-        "weather" => q.weather_draw(mut v)
+        "weather" => q.weather_draw(mut v, w)
         "music" => q.music_draw(mut v)
         "calendar" => q.calendar_draw(mut v, w)
         "favorites" => q.favorites_draw(mut v, "favs", 0)
