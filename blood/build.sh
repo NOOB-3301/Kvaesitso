@@ -10,7 +10,7 @@ OUT=$PWD/build; mkdir -p "$OUT"; W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/apk/lib/arm64-v8a" "$W/classes"
 
 # The native library and the Java shell do not depend on each other.
-blood build shell.main --emit cdylib --target android-arm64 -o "$W/apk/lib/arm64-v8a/libquark.so" & native=$!
+blood build shell.main --emit cdylib --opt s --target android-arm64 -o "$W/apk/lib/arm64-v8a/libquark.so" & native=$!
 javac -source 17 -target 17 -Xlint:-options,-deprecation -nowarn -cp "$JAR" -d "$W/classes" $(find shell/java -name '*.java')
 "$BT/d8" --release --min-api 28 --lib "$JAR" --output "$W/apk" $(find "$W/classes" -name '*.class')
 python3 scripts/pack_strings.py ../core/i18n/src/main/res "$W/assets/strings" shell/assets/strings-extra
@@ -22,5 +22,5 @@ export KEYSTORE_PASS=${KEYSTORE_PASS:-android}
 
 (cd "$W/apk" && zip -q -0 "$W/raw.apk" lib/arm64-v8a/libquark.so && zip -q "$W/raw.apk" classes.dex)
 "$BT/zipalign" -f -P 16 4 "$W/raw.apk" "$W/aligned.apk"
-"$BT/apksigner" sign --ks "${KEYSTORE:-$HOME/.android/debug.keystore}" --ks-pass env:KEYSTORE_PASS --out "$OUT/quark.apk" "$W/aligned.apk"
+"$BT/apksigner" sign --v1-signing-enabled false --ks "${KEYSTORE:-$HOME/.android/debug.keystore}" --ks-pass env:KEYSTORE_PASS --out "$OUT/quark.apk" "$W/aligned.apk"
 ls -l "$OUT/quark.apk"

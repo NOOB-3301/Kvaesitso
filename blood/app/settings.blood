@@ -7,9 +7,18 @@ pub struct Settings { stub: bool = false }
 const BACKUP: u32 = 800
 
 @derive(Eq)
-pub enum SettingsMsg { None }
+pub enum SettingsMsg {
+    /// Turns the setting of this name on or off.
+    Flip(str)
+    Close
+}
 
-pub fn Quark.settings_on(mut q: Quark, move m: SettingsMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.settings.stub = true }
+pub fn Quark.settings_on(mut q: Quark, move m: SettingsMsg, mut _cmds: ui.Cmds<Msg>) {
+    match m {
+        .Flip(name) => { q.prefs.set_flag(name, !q.prefs.flag(name)); q.save_prefs() }
+        .Close => q.scaffold_back()
+    }
+}
 pub fn Quark.settings_load(mut q: Quark) { q.settings.stub = false }
 pub fn Quark.settings_receive(mut q: Quark, code: u32, mut r: Reader) { if code == BACKUP { q.backup_offer(mut r) } }
 pub fn Quark.settings_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.settings.stub = false }
@@ -19,6 +28,34 @@ pub fn Quark.settings_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
 /// Closes this feature's topmost overlay or inner screen; false if there was none.
 pub fn Quark.settings_back(mut _q: Quark) -> bool { false }
 /// The settings page and the screen it is on.
-pub fn Quark.settings_draw(_q: Quark, mut _v: ui.View<Msg>) {}
+pub fn Quark.settings_draw(q: Quark, mut v: ui.View<Msg>) {
+    let t = q.theme
+    v.scroll("list", ui.Box.fill()) { mut v =>
+        v.col("in", ui.Box { gap: 8.0, pad: ui.Insets { left: 8.0 + q.edges.left, top: 8.0 + q.edges.top, right: 8.0 + q.edges.right, bottom: 8.0 + q.edges.bottom } }) { mut v =>
+            v.row("top", ui.Box { min_h: 56.0, gap: 8.0, align: .Center }) { mut v =>
+                q.icon_button(mut v, "back", "arrow_back_24px", q.t("menu_back"), t.on_surface, .Settings(.Close))
+                words(mut v, "t", q.t("settings"), .Title, t.on_surface)
+                v.describe_heading()
+            }
+            q.card(mut v, "search") { mut v =>
+                q.switch_row(mut v, "keyboard", "keyboard_24px", q.t("preference_search_bar_auto_focus"), q.t("preference_search_bar_auto_focus_summary"), q.prefs.flag("searchBarKeyboard"), .Settings(.Flip("searchBarKeyboard")))
+            }
+        }
+    }
+}
 /// Opens one screen directly, by the old app's route name without "settings/": "icons", "about". "" is the main list.
 pub fn Quark.settings_open(mut q: Quark, _screen: str) { q.go(.Settings) }
+
+test "the keyboard switch is saved and decides whether the drawer opens the keyboard" {
+    let q = Quark {}
+    let cmds = ui.Cmds.new<Msg>()
+    for on in [false, true] {
+        q.out.clear()
+        q.settings_on(.Flip("searchBarKeyboard"), mut cmds)
+        assert q.prefs.flag("searchBarKeyboard") == on && q.out[0].code == OUT_SAVE
+        q.scaffold_go(.Search)
+        assert (q.focus_next is .Some(_)) == on
+        q.scaffold_go(.Home)
+        q.focus_next = .None
+    }
+}
