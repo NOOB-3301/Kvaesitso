@@ -10,12 +10,24 @@ const BACKUP: u32 = 800
 pub enum SettingsMsg {
     /// Turns the setting of this name on or off.
     Flip(str)
+    /// Turns searching this phone's contacts, calendars or files on or off: the setting and the permission it needs.
+    Source { setting: str, group: str }
     Close
 }
 
 pub fn Quark.settings_on(mut q: Quark, move m: SettingsMsg, mut _cmds: ui.Cmds<Msg>) {
     match m {
         .Flip(name) => { q.prefs.set_flag(name, !q.prefs.flag(name)); q.save_prefs() }
+        .Source { setting, group } => {
+            // Other sources in the list, such as tasks, stay as they are.
+            let all = q.prefs.list(setting)
+            let on = !all.contains("local")
+            if on { all.push("local") } else { all = all.filter { s => s != "local" } }
+            q.prefs.set_list(setting, all)
+            q.save_prefs()
+            if on && !q.can(group) { q.ask(group) }
+            q.search()
+        }
         .Close => q.scaffold_back()
     }
 }
@@ -39,6 +51,9 @@ pub fn Quark.settings_draw(q: Quark, mut v: ui.View<Msg>) {
             }
             q.card(mut v, "search") { mut v =>
                 q.switch_row(mut v, "keyboard", "keyboard_24px", q.t("preference_search_bar_auto_focus"), q.t("preference_search_bar_auto_focus_summary"), q.prefs.flag("searchBarKeyboard"), .Settings(.Flip("searchBarKeyboard")))
+                for s in [("contactSearchProviders", "contacts", "person_24px", "contacts"), ("calendarSearchProviders", "calendar", "today_24px", "calendar"), ("fileSearchProviders", "files", "description_24px", "localfiles")] {
+                    q.switch_row(mut v, s.0, s.2, q.t("preference_search_${s.3}"), q.t("preference_search_${s.3}_summary"), q.prefs.list(s.0).contains("local"), .Settings(.Source { setting: s.0.clone(), group: s.1.clone() }))
+                }
             }
         }
     }
@@ -58,4 +73,17 @@ test "the keyboard switch is saved and decides whether the drawer opens the keyb
         q.scaffold_go(.Home)
         q.focus_next = .None
     }
+}
+
+test "contact search can be turned off and on again, and asks for its permission" {
+    let q = Quark {}
+    q.prefs = Prefs.new()
+    let cmds = ui.Cmds.new<Msg>()
+    q.prefs.set_list("contactSearchProviders", ["local", "other"])
+    q.settings_on(.Source { setting: "contactSearchProviders", group: "contacts" }, mut cmds)
+    assert q.prefs.list("contactSearchProviders") == ["other"]
+    q.out.clear()
+    q.settings_on(.Source { setting: "contactSearchProviders", group: "contacts" }, mut cmds)
+    assert q.prefs.list("contactSearchProviders") == ["other", "local"]
+    assert q.out.len() > 1 && q.out[0].code == OUT_SAVE && q.out[1].code == OUT_PERMISSION
 }
