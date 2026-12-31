@@ -51,7 +51,8 @@ const RATES_FILE: str = "rates.txt"
 const HOUR: i64 = 3_600_000
 const DAY_S: u64 = 86400
 
-const CATEGORIES: [str; 9] = ["apps", "shortcuts", "tools", "events", "contacts", "places", "articles", "websites", "files"]
+/// In the order results are shown. Contacts come before shortcuts, which would push them below the keyboard.
+const CATEGORIES: [str; 9] = ["apps", "contacts", "shortcuts", "tools", "events", "places", "articles", "websites", "files"]
 
 pub fn Quark.tools_on(mut q: Quark, move m: ToolsMsg, mut _cmds: ui.Cmds<Msg>) {
     match m {
@@ -657,7 +658,7 @@ test "filters select one, more, then all again" {
     let q = Quark {}
     q.prefs = Prefs.new()
     q.filters_reset()
-    assert q.result_order()[0] == "apps" && !q.filter_on("allowNetwork")
+    assert q.result_order()[0] == "apps" && q.result_order()[1] == "contacts" && !q.filter_on("allowNetwork")
     q.tools.toggle("files")
     assert q.result_order()[0] == "files" && q.result_order().len() == 9 && !q.filter_on("apps")
     q.tools.toggle("tools")
