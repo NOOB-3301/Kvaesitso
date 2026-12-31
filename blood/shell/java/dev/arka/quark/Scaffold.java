@@ -1,9 +1,14 @@
 package dev.arka.quark;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.os.Build;
 import android.view.HapticFeedbackConstants;
+import android.view.SurfaceControl;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -14,7 +19,37 @@ import android.view.WindowManager;
 final class Scaffold extends Feature {
     private static final int LOOK = 101, ACTION = 102, HAPTIC = 103;
 
+    private boolean paused;
+    private final Runnable back = () -> { if (!paused) alpha(1); };
+    /** Android fades home out over the recent apps, which leaves its text on top of them: go at once instead.
+     *  The pause comes only after that animation. Without one the button led nowhere, and home comes back. */
+    private final BroadcastReceiver buttons = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            if (paused) return;
+            home.layer.removeCallbacks(back);
+            if ("recentapps".equals(i.getStringExtra("reason"))) { alpha(0); home.layer.postDelayed(back, 1000); } else alpha(1);
+        }
+    };
+
     Scaffold(Home home) { super(home); }
+
+    @Override void create() {
+        IntentFilter f = new IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS);
+        if (Build.VERSION.SDK_INT >= 33) home.registerReceiver(buttons, f, Context.RECEIVER_NOT_EXPORTED); else home.registerReceiver(buttons, f);
+    }
+
+    @Override void destroy() { home.unregisterReceiver(buttons); }
+    @Override void pause() { paused = true; }
+    /** Again a little later, in case Android was just replacing the surface. */
+    @Override void resume() { paused = false; home.layer.removeCallbacks(back); alpha(1); home.layer.postDelayed(back, 300); }
+
+    /** Blood's surface itself, because the alpha of its view or window changes only after the animation began. */
+    private void alpha(float to) {
+        home.layer.setAlpha(to);
+        if (Build.VERSION.SDK_INT < 29) return;
+        SurfaceControl s = ((SurfaceView) home.view.getChildAt(0)).getSurfaceControl();
+        if (s != null && s.isValid()) new SurfaceControl.Transaction().setAlpha(s, to).apply();
+    }
 
     @Override void receive(int code, Bridge.In in) {
         if (code == LOOK) {
