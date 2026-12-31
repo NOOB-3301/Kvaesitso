@@ -82,8 +82,8 @@ final class Core extends Feature {
                 break;
             }
             case SAVE: save(in.text(), in.blob()); break;
-            case HTTP: http(in.text(), in.text(), in.text(), in.text(), in.blob()); break;
-            case IMAGE: while (in.more()) { String key = in.text(); home.workSlow(() -> sendPicture(key)); } break;
+            case HTTP: http(in.u32(), in.text(), in.text(), in.text(), in.text(), in.blob()); break;
+            case IMAGE: while (in.more()) { String key = in.text(); if (key.startsWith("url:")) home.workWeb(() -> sendPicture(key)); else home.workSlow(() -> sendPicture(key)); } break;
             case INTENT: {
                 Intent i = intent(in.text(), in.text(), in.text());
                 home.runOnUiThread(() -> home.launch(i));
@@ -232,11 +232,15 @@ final class Core extends Feature {
 
     // HTTP
 
-    private void http(String tag, String method, String url, String headers, byte[] body) {
+    /** Waits first, so that typing on replaces the request before it is sent. An empty address only stops the one before. */
+    private void http(int wait, String tag, String method, String url, String headers, byte[] body) {
         Future<?> old = requests.remove(tag);
         if (old != null) old.cancel(true);
-        requests.put(tag, home.workSlow(() -> {
+        if (url.isEmpty()) return;
+        requests.put(tag, home.workWeb(() -> {
+            if (wait > 0) try { Thread.sleep(wait); } catch (InterruptedException replaced) { return; }
             int status = 0;
+            String from = url;
             byte[] reply = new byte[0];
             try {
                 HttpURLConnection c = connect(url);
@@ -251,10 +255,11 @@ final class Core extends Feature {
                     InputStream in = s >= 400 ? c.getErrorStream() : c.getInputStream();
                     if (in != null) try (InputStream i = in) { reply = readAll(i, MAX_BODY); }
                     status = s;
+                    from = c.getURL().toString();
                 } finally { c.disconnect(); }
             } catch (IOException | RuntimeException e) { android.util.Log.i("quark", "no answer for " + tag + ": " + e.getClass().getSimpleName()); }
             if (Thread.interrupted()) return;
-            home.send(HTTP_REPLY, new Bridge.Out(reply.length + 64).text(tag).u32(status).blob(reply));
+            home.send(HTTP_REPLY, new Bridge.Out(reply.length + 64).text(tag).text(url).text(from).u32(status).blob(reply));
         }));
     }
 

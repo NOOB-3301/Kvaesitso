@@ -25,7 +25,7 @@ public final class Home extends Activity {
 
     private static final int HOME = 7;
 
-    private final ExecutorService work = Executors.newSingleThreadExecutor(), slow = Executors.newFixedThreadPool(4);
+    private final ExecutorService work = Executors.newSingleThreadExecutor(), slow = Executors.newFixedThreadPool(4), web = Executors.newCachedThreadPool();
     /** Indexed by the hundreds digit of a message code. */
     private final Feature[] features = {
         new Core(this), new Scaffold(this), new Items(this), new Local(this), new Online(this),
@@ -48,8 +48,11 @@ public final class Home extends Activity {
     /** Runs in order on one worker thread. */
     Future<?> work(Job job) { return submit(work, job); }
 
-    /** Runs beside other slow jobs: network, pictures. */
+    /** Runs beside other slow jobs: queries, pictures. */
     Future<?> workSlow(Job job) { return submit(slow, job); }
+
+    /** For jobs that mostly wait for the network, so that they never hold up the others. */
+    Future<?> workWeb(Job job) { return submit(web, job); }
 
     private static Future<?> submit(ExecutorService on, Job job) {
         if (on.isShutdown()) return java.util.concurrent.CompletableFuture.completedFuture(null);
@@ -119,6 +122,7 @@ public final class Home extends Activity {
         if (Bridge.home == this) Bridge.home = null;
         work.shutdown();
         slow.shutdownNow();
+        web.shutdownNow();
         super.onDestroy();
     }
 

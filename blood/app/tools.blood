@@ -56,6 +56,9 @@ pub fn Quark.tools_on(mut q: Quark, move m: ToolsMsg, mut _cmds: ui.Cmds<Msg>) {
     }
 }
 
+/// Offers text to other apps.
+pub fn Quark.share_text(mut q: Quark, text: str) { let b = std.bytes.Bytes.new(); put_text(mut b, "share"); put_text(mut b, text); put_text(mut b, ""); q.call(RUN, move b) }
+
 /// Puts text on the clipboard.
 pub fn Quark.to_clipboard(mut q: Quark, text: str) { let b = std.bytes.Bytes.new(); put_text(mut b, text); q.call(COPY, move b) }
 

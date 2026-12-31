@@ -89,6 +89,10 @@ pub struct Quark {
     /// The field to focus after this event ("" to close the keyboard), see `Quark.focus`.
     pub focus_next: Option<str> = .None
     pub out: Vec<Call> = []
+    /// Addresses waiting for an answer, by tag.
+    asked: Map<str, str> = Map.new()
+    /// Where the last answer came from, after redirects.
+    pub reply_url: str = ""
     /// Set while drawing when a sheet or dialog covers the page.
     pub covered: std.cell.Cell<bool> = std.cell.Cell.new(false)
     /// Search results by kind, replaced by each `_query` as they arrive.
@@ -156,9 +160,13 @@ pub fn Quark.receive(mut q: Quark, code: u32, mut r: Reader) {
         q.strings.clear()
         while r.more() { let name = r.text(); let text = r.text(); q.strings.insert(move name, move text) }
     } else if code == IN_HTTP {
-        let tag = r.text()
+        let (tag, asked) = (r.text(), r.text())
+        q.reply_url = r.text()
         let status = r.u32()
         let body = r.blob()
+        // An answer to a question replaced since.
+        if (q.asked.lookup(tag) ?? "") != asked { return }
+        let _ = q.asked.remove(tag)
         if tag.starts_with("local:") { q.local_http(tag, status, body) }
         else if tag.starts_with("online:") { q.online_http(tag, status, body) }
         else if tag.starts_with("tools:") { q.tools_http(tag, status, body) }
@@ -327,8 +335,18 @@ pub fn Quark.save_prefs(mut q: Quark) { let text = q.prefs.to_json(); q.save("se
 
 /// Requests a URL. The reply goes to `<feature>_http` where `tag` starts with "<feature>:"; status 0 means no answer.
 /// `headers` are `name: value` lines. A request with the same tag replaces one still waiting.
-pub fn Quark.http(mut q: Quark, tag: str, method: str, url: str, headers: str, body: str) {
+pub fn Quark.http(mut q: Quark, tag: str, method: str, url: str, headers: str, body: str) { q.http_send(0, tag, method, url, headers, body) }
+
+/// Gets a URL after a pause, for searches while typing. With "" it only stops the request with this tag.
+pub fn Quark.http_later(mut q: Quark, wait_ms: u32, tag: str, url: str) {
+    if url.is_empty() && !q.asked.contains(tag) { return }
+    q.http_send(wait_ms, tag, "GET", url, "", "")
+}
+
+fn Quark.http_send(mut q: Quark, wait_ms: u32, tag: str, method: str, url: str, headers: str, body: str) {
+    if url.is_empty() { let _ = q.asked.remove(tag) } else { q.asked.insert(tag.clone(), url.clone()) }
     let b = std.bytes.Bytes.new()
+    b.push_u32_le(wait_ms)
     put_text(mut b, tag)
     put_text(mut b, method)
     put_text(mut b, url)

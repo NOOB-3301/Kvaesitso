@@ -64,7 +64,7 @@ fn type_of_kind(k: Kind) -> str {
 fn kind_of(domain: str) -> Kind {
     match domain {
         "app" => .App, "shortcut" | "legacyshortcut" => .Shortcut, "contact" | "plugin.contact" => .Contact, "calendar" | "tasks.org" | "plugin.calendar" => .Event
-        "wikipedia" => .Article, "website" => .Website, "osm" => .Place, "tag" => .Tag, "settings" => .Setting, "spotify" => .Track
+        "wikipedia" => .Article, "website" => .Website, "osm" => .Place, "tag" => .Tag, "settings" => .Setting, "spotify" | "spotifycatalog" => .Track
         _ => .File
     }
 }
@@ -761,7 +761,7 @@ fn act_msg(item: Item, what: str) -> Msg { Msg.Items(.Act { key: item.key.clone(
 fn Quark.item_details(q: Quark, mut v: ui.View<Msg>, item: Item) {
     let t = q.theme
     let sub = item.sub.clone()
-    if item.kind == .Contact { sub = "" }
+    if item.kind == .Contact || item.kind == .Article || item.kind == .Website { sub = "" }
     if item.kind == .Event { sub = q.local.owner.clone() }
     if q.app_of(item.key) is .Some(a) { sub = "${q.tf("app_info_version", [a.version.clone()])}\n${a.pkg}" }
     v.row("head", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets.xy(24.0, 8.0) }) { mut v =>
@@ -774,6 +774,7 @@ fn Quark.item_details(q: Quark, mut v: ui.View<Msg>, item: Item) {
     let pkg = package_of(item.key)
     if item.kind == .App { for s in q.items.shortcuts { if package_of(s.key) == pkg { q.item_row(mut v, s.key, s) } } }
     q.local_rows(mut v, item)
+    q.online_rows(mut v, item)
     if q.pinned(item.key) { q.pref_row(mut v, "pin", "star_24px_filled", q.t("menu_favorites_unpin"), "", .Items(.Unpin(item.clone()))) }
     else { q.pref_row(mut v, "pin", "star_24px", q.t("menu_favorites_pin"), "", .Items(.Pin(item.clone()))) }
     q.pref_row(mut v, "edit", "tune_24px", q.t("menu_customize"), "", .Items(.Customize(item.clone())))

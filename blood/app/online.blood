@@ -1,19 +1,396 @@
-/// Search on the internet: Wikipedia, websites, places, music.
+/// Search on the internet: Wikipedia, websites and music. Places are in `places.blood`.
 namespace quark
 
-pub struct Online { stub: bool = false }
-
+/// A song, album or artist from a catalogue. `rank` is 0 for songs, 1 for albums, 2 for artists.
 @derive(Eq)
-pub enum OnlineMsg { None }
+struct Tune { rank: u64, title: str, artist: str, album: str, art: str }
 
-pub fn Quark.online_on(mut q: Quark, move m: OnlineMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.online.stub = true }
-pub fn Quark.online_load(mut q: Quark) { q.online.stub = false }
-pub fn Quark.online_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.online.stub = false }
-pub fn Quark.online_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.online.stub = false }
-pub fn Quark.online_query(mut q: Quark, _text: str) { q.online.stub = false }
+pub struct Online {
+    text: str = ""
+    /// Answers by position in CATALOGUES; .None is still waiting.
+    songs: Vec<Option<Vec<Tune>>> = []
+    music: Vec<Item> = []
+    article: Option<Item> = .None
+    /// Recent music answers: text, time, items. The catalogues allow few requests a minute.
+    recent: Vec<(str, i64, Vec<Item>)> = []
+}
+
+pub enum OnlineMsg { Share(Item) }
+
+/// Tag and address, iTunes first because it wins duplicates.
+const CATALOGUES: [(str, str); 6] = [
+    ("song", "https://itunes.apple.com/search?media=music&entity=song&limit=4"), ("album", "https://itunes.apple.com/search?media=music&entity=album&limit=2")
+    ("artist", "https://itunes.apple.com/search?media=music&entity=musicArtist&limit=2"), ("track", "https://api.deezer.com/search/track?limit=3")
+    ("record", "https://api.deezer.com/search/album?limit=2"), ("band", "https://api.deezer.com/search/artist?limit=2")
+]
+const FIVE_MINUTES: i64 = 300_000
+
+pub fn Quark.online_on(mut q: Quark, move m: OnlineMsg, mut _cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Share(i) => {
+            let name = q.name_of(i)
+            let text = if i.kind == .Article { "${first_chars(i.sub, 200)}…" } else { json_text(json_get(i.data, "description")) }
+            q.share_text("$name\n\n${if text.is_empty() { "" } else { "$text\n\n" }}${json_text(json_get(i.data, "url"))}")
+        }
+    }
+}
+pub fn Quark.online_load(mut _q: Quark) {}
+pub fn Quark.online_receive(mut _q: Quark, _code: u32, mut _r: Reader) {}
+
+pub fn Quark.online_query(mut q: Quark, text: str) {
+    q.online.text = text.clone()
+    q.online.article = .None
+    q.online.music = []
+    q.online.songs = []
+    let size: u64 = 0
+    for _ in text.chars() { size += 1 }
+    let network = q.filter_on("allowNetwork")
+    let wiki = ""
+    if network && size >= 4 && q.prefs.flag("wikipediaSearchEnabled") {
+        // The width is for the large picture of the details sheet.
+        wiki = "${wiki_api(q.wiki_base())}?action=query&generator=search&redirects=true&gsrlimit=1&prop=extracts%7Cinfo%7Cpageimages&exchars=500&exintro=true&inprop=url&format=json&pithumbsize=500&gsrsearch=${url_encode(text)}"
+    }
+    q.http_later(750, "online:wiki", wiki)
+    q.http_later(300, "online:site", if network && q.prefs.flag("websiteSearchEnabled") { site_address(text) } else { "" })
+    // Like the old app, music does not depend on the filter for online results.
+    let known = false
+    for r in q.online.recent { if r.0 == cache_key(text) && q.system.now_ms - r.1 < FIVE_MINUTES { q.online.music = r.2.clone(); known = true } }
+    let country = q.system.locale.split("-")
+    let place = country[country.len() - 1]
+    for c in CATALOGUES {
+        let itunes = c.1.starts_with("https://itunes")
+        let more = if itunes { "&country=${if country.len() > 1 && place.len() == 2 { place.clone() } else { "IN" }}&term=" } else { "&q=" }
+        q.http_later(300, "online:${c.0}", if known || size < 3 { "" } else { "${c.1}$more${url_encode(text)}" })
+        q.online.songs.push(.None)
+    }
+    q.show_articles()
+}
+
+fn cache_key(text: str) -> str { std.text.lower(text.trim()) }
+fn Quark.wiki_base(q: Quark) -> str { let own = q.prefs.text("wikipediaCustomUrl"); if own.trim().is_empty() { q.t("wikipedia_url") } else { own } }
+
+/// The API of a wiki: a bare host has it at the usual place.
+fn wiki_api(base: str) -> str {
+    let from = (base.find("://") catch { NotFound => return "https://$base/w/api.php" }) + 3
+    let path = base[from..].find("/") catch { NotFound => return "$base/w/api.php" }
+    if from + path + 1 == base.len() { "${base}w/api.php" } else { base.clone() }
+}
+
+/// The address to look at if the text looks like one, else "".
+fn site_address(text: str) -> str {
+    for i in 0..text.len() { if text.byte(i) <= ' ' { return "" } }
+    if text.starts_with("https://") || text.starts_with("http://") { return if text.ends_with("//") { "" } else { text.clone() } }
+    let parts = text.split("/")[0].split(".")
+    let last = parts[parts.len() - 1]
+    if parts.len() < 2 || parts[0].is_empty() || last.len() < 2 && parts.len() != 4 { return "" }
+    // "3.14" is a number, "192.168.1.1" an address.
+    if is_digit(last.byte(0)) && parts.len() != 4 { return "" }
+    "https://$text"
+}
+
+pub fn Quark.online_http(mut q: Quark, tag: str, status: u32, body: Vec<u8>) {
+    let name = tag[7..].clone()
+    let text = if status == 200 { std.text.from_utf8_lossy(body) } else { "" }
+    if name == "wiki" {
+        q.online.article = read_article(text, q.wiki_base())
+        q.show_articles()
+    } else if name == "site" {
+        let found: Vec<Item> = []
+        if read_site(text, q.reply_url) is .Some(i) { found.push(Item { score: match_text(q.online.text, i.label), ..i }) }
+        q.results.insert("websites", q.rank(move found))
+    } else {
+        let waiting = false
+        for i in 0..CATALOGUES.len() {
+            if CATALOGUES[i].0 == name && i < q.online.songs.len() { q.online.songs[i] = .Some(read_songs(text, name)) }
+            if i >= q.online.songs.len() || q.online.songs[i] is .None { waiting = true }
+        }
+        let all: Vec<Tune> = []
+        for s in q.online.songs { if s is .Some(some) { for x in some { all.push(x.clone()) } } }
+        let items: Vec<Item> = []
+        for s in merge_songs(all, q.online.text) { items.push(song_item(s)) }
+        q.online.music = items.clone()
+        if !waiting && !items.is_empty() {
+            let key = cache_key(q.online.text)
+            q.online.recent = q.online.recent.filter { r => r.0 != key }
+            if q.online.recent.len() >= 20 { q.online.recent = q.online.recent.slice(1, 20) }
+            q.online.recent.push((key, q.system.now_ms, move items))
+        }
+        q.show_articles()
+    }
+}
+
+fn Quark.show_articles(mut q: Quark) {
+    let all: Vec<Item> = []
+    for i in q.online.music { all.push(Item { score: match_text(q.online.text, i.label), ..i.clone() }) }
+    if q.online.article is .Some(i) { all.push(Item { score: match_text(q.online.text, i.label), ..i.clone() }) }
+    q.results.insert("articles", q.rank(move all))
+}
+
+// Reading answers
+
+fn read_article(text: str, base: str) -> Option<Item> {
+    let pages = json_members(json_at(text, "query/pages"))
+    if pages.is_empty() { return .None }
+    let page = pages[0].1.clone()
+    let (id, label, extract, url) = (json_int(page, "pageid"), json_text(json_get(page, "title")), json_get(page, "extract"), json_get(page, "fullurl"))
+    if label.is_empty() || !json_text(url).starts_with("http") { return .None }
+    let image = json_text(json_at(page, "thumbnail/source"))
+    let data = "{\"label\":${json_quote(label)},\"text\":$extract,\"id\":$id,\"image\":${json_quote(image)},\"wikipedia_url\":${json_quote(base)},\"url\":$url}"
+    .Some(Item { key: "wikipedia://$base:$id", kind: .Article, domain: "wikipedia", data, sub: plain_text(json_text(extract)), label, icon: if image.is_empty() { "res:wikipedia#808184" } else { "url:$image" } })
+}
+
+/// What a page says about itself in its head.
+fn read_site(html: str, url: str) -> Option<Item> {
+    if html.is_empty() || !url.starts_with("http") { return .None }
+    let (title, about, image, touch, icon): (str, str, str, str, str) = ("", "", "", "", "")
+    let (og_title, og_about) = ("", "")
+    let at: u64 = 0
+    while true {
+        at = html.find_from("<", at) catch { NotFound => break }
+        if has_at(html, at, "<!--") { at = html.find_from("-->", at) catch { NotFound => break }; continue }
+        let end = tag_end(html, at)
+        let tag = html[at + 1..end].clone()
+        let name = std.text.lower(first_word(tag))
+        at = end
+        match name {
+            "script" | "style" => { at = html.find_from("</", at) catch { NotFound => break }; while !std.text.lower(html[at..std.num.min(at + 9, html.floor_char_boundary(at + 9))]).starts_with("</$name") { at = html.find_from("</", at + 2) catch { NotFound => return .None } } }
+            "title" => if title.is_empty() { let stop = html.find_from("<", at) catch { NotFound => html.len() }; if stop > at { title = plain_text(html[at + 1..stop]) } }
+            "meta" => {
+                let value = plain_text(attribute(tag, " content"))
+                match std.text.lower("${attribute(tag, " property")}${attribute(tag, " name")}") {
+                    "og:title" => og_title = value, "og:description" => og_about = value, "og:image" => image = value, "description" => about = value, _ => {}
+                }
+            }
+            "link" => {
+                let href = plain_text(attribute(tag, " href"))
+                // Android has no decoder for SVG.
+                if href.is_empty() || href.contains(".svg") || href.starts_with("data:") { continue }
+                match std.text.lower(attribute(tag, " rel")) { "apple-touch-icon" => touch = href, "icon" | "shortcut icon" => if icon.is_empty() { icon = href }, _ => {} }
+            }
+            _ => {}
+        }
+    }
+    if !og_title.is_empty() { title = og_title }
+    if title.is_empty() { title = url.clone() }
+    if !og_about.is_empty() { about = og_about }
+    let favicon = absolute(url, if touch.is_empty() { icon } else { touch })
+    let data = "{\"label\":${json_quote(title)},\"url\":${json_quote(url)},\"description\":${json_quote(about)},\"image\":${json_quote(absolute(url, image))},\"favicon\":${json_quote(favicon)}}"
+    .Some(Item { key: "web://$url", kind: .Website, domain: "website", data, label: title, sub: if about.is_empty() { url.clone() } else { about }, icon: if favicon.is_empty() { "res:language_24px#F76F8E" } else { "url:$favicon" } })
+}
+
+fn absolute(base: str, link: str) -> str {
+    if link.is_empty() { return "" }
+    let url = std.url.resolve(base, link) catch { std.Malformed => return "" }
+    if url.text.starts_with("http") { url.text.clone() } else { "" }
+}
+
+/// The `>` of the tag that starts at `at`, past quoted ones.
+fn tag_end(s: str, at: u64) -> u64 {
+    let (i, quote): (u64, u8) = (at + 1, 0)
+    while i < s.len() {
+        let c = s.byte(i)
+        if quote != 0 { if c == quote { quote = 0 } }
+        else if c == '>' { return i }
+        else if (c == '"' || c == '\'') && s.byte(i - 1) == '=' { quote = c }
+        i += 1
+    }
+    s.len()
+}
+
+fn first_word(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) > ' ' { i += 1 }
+    s[0..i].clone()
+}
+
+fn first_chars(s: str, most: u64) -> str {
+    let n: u64 = 0
+    let out = ""
+    for c in s.chars() { if n == most { break }; out.push_char(c); n += 1 }
+    out
+}
+
+/// HTML as text: no tags, entities decoded, white space as single spaces.
+pub fn plain_text(html: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let gap = false
+    while i < html.len() {
+        let c = html.byte(i)
+        if c == '<' { i = tag_end(html, i) + 1; continue }
+        if c <= ' ' { gap = true; i += 1; continue }
+        let next = i + 1
+        while next < html.len() && !html.is_char_boundary(next) { next += 1 }
+        let part = html[i..next].clone()
+        if c == '&' {
+            let end = i + 1
+            while end < html.len() && end < i + 10 && (is_letter(html.byte(end)) || is_digit(html.byte(end)) || html.byte(end) == '#') { end += 1 }
+            if end < html.len() && html.byte(end) == ';' && entity(html[i + 1..end]) is .Some(e) { part = e; next = end + 1 }
+        }
+        if gap && !out.is_empty() { out.push(" ") }
+        gap = false
+        out.push(part)
+        i = next
+    }
+    out
+}
+
+fn entity(name: str) -> Option<str> {
+    if name.starts_with("#") {
+        let hex = name.starts_with("#x") || name.starts_with("#X")
+        let n: u32 = 0
+        for i in (if hex { 2u64 } else { 1u64 })..name.len() {
+            let c = std.text.upper(name).byte(i)
+            if !is_digit(c) && !(hex && c >= 'A' && c <= 'F') { return .None }
+            n = n * (if hex { 16 } else { 10 }) + hex_ix(c).to_u32()
+            if n > 0x10FFFF { return .None }
+        }
+        if n == 0 || n >= 0xD800 && n < 0xE000 { return .None }
+        let code = if n < 0x10000 { "\\u${hex6(n)[2..6]}" } else { "\\u${hex6(0xD800 + (n - 0x10000 >> 10))[2..6]}\\u${hex6(0xDC00 + (n - 0x10000 & 1023))[2..6]}" }
+        return .Some(json_text("\"$code\""))
+    }
+    let names = [("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", " "), ("ndash", "–"), ("mdash", "—"), ("hellip", "…"), ("lsquo", "‘"), ("rsquo", "’"), ("ldquo", "“"), ("rdquo", "”"), ("middot", "·"), ("bull", "•"), ("copy", "©"), ("reg", "®"), ("trade", "™"), ("laquo", "«"), ("raquo", "»"), ("eacute", "é"), ("auml", "ä"), ("ouml", "ö"), ("uuml", "ü"), ("szlig", "ß")]
+    for n in names { if n.0 == name { return .Some(n.1.clone()) } }
+    .None
+}
+
+fn text_at(o: str, path: str) -> str { json_text(json_at(o, path)) }
+
+fn read_songs(text: str, kind: str) -> Vec<Tune> {
+    let out: Vec<Tune> = []
+    for o in json_elements(json_get(text, "results")) {
+        let art = std.text.replace(text_at(o, "artworkUrl100"), "100x100bb", "200x200bb")
+        if text_at(o, "kind") == "song" { out.push(Tune { rank: 0, title: text_at(o, "trackName"), artist: text_at(o, "artistName"), album: text_at(o, "collectionName"), art }) }
+        else if text_at(o, "wrapperType") == "collection" { out.push(Tune { rank: 1, title: text_at(o, "collectionName"), artist: text_at(o, "artistName"), album: "", art }) }
+        else if text_at(o, "wrapperType") == "artist" { out.push(Tune { rank: 2, title: text_at(o, "artistName"), artist: text_at(o, "artistName"), album: "", art: "" }) }
+    }
+    for o in json_elements(json_get(text, "data")) {
+        match kind {
+            "track" => out.push(Tune { rank: 0, title: text_at(o, "title"), artist: text_at(o, "artist/name"), album: text_at(o, "album/title"), art: text_at(o, "album/cover_medium") })
+            "record" => out.push(Tune { rank: 1, title: text_at(o, "title"), artist: text_at(o, "artist/name"), album: "", art: text_at(o, "cover_medium") })
+            _ => out.push(Tune { rank: 2, title: text_at(o, "name"), artist: text_at(o, "name"), album: "", art: text_at(o, "picture_medium") })
+        }
+    }
+    out
+}
+
+/// The same song in two catalogues, or with "(Radio Edit)" behind it, counts once.
+fn song_key(s: Tune) -> str {
+    let title = ""
+    let depth: u64 = 0
+    for i in 0..s.title.len() {
+        let c = s.title.byte(i)
+        if c == '(' || c == '[' { depth += 1 }
+        else if (c == ')' || c == ']') && depth > 0 { depth -= 1 }
+        else if depth == 0 { let end = i + 1; while end < s.title.len() && !s.title.is_char_boundary(end) { end += 1 }; if s.title.is_char_boundary(i) { title.push(s.title[i..end]) } }
+    }
+    "${s.rank}|${std.text.lower(title.trim())}|${std.text.lower(s.artist.split(",")[0].split("&")[0].trim())}"
+}
+
+/// Songs, then albums, then artists, six at most. The catalogues guess, so every word typed must be there.
+fn merge_songs(all: [Tune], text: str) -> Vec<Tune> {
+    let words = std.text.lower(text).split(" ")
+    let seen: Set<str> = Set.new()
+    let out: Vec<Tune> = []
+    for rank in 0..3u64 {
+        for s in all {
+            if s.rank != rank || s.title.trim().is_empty() || out.len() == 6 { continue }
+            let hay = std.text.lower("${s.title} ${s.artist}")
+            let whole = true
+            for w in words { if !hay.contains(w) { whole = false } }
+            if whole && seen.insert(song_key(s)) { out.push(s.clone()) }
+        }
+    }
+    out
+}
+
+fn song_item(s: Tune) -> Item {
+    let search = if s.rank == 2 { s.title.clone() } else { "${s.title} ${s.artist}".trim() }
+    let sub = ["Song", "Album", "Artist"][s.rank].clone()
+    if s.rank < 2 { for part in [s.artist.clone(), s.album.clone()] { if !part.is_empty() { sub.push(" · "); sub.push(part) } } }
+    let data = "{\"label\":${json_quote(s.title)},\"text\":${json_quote(sub)},\"image\":${json_quote(s.art)},\"search\":${json_quote(search)}}"
+    Item { key: "spotifycatalog://$sub|${s.title}|$search", kind: .Track, domain: "spotifycatalog", data, label: s.title.clone(), sub, icon: if s.art.is_empty() { "res:ic_spotify#1DB954" } else { "url:${s.art}" } }
+}
+
+// Drawing
+
 /// This feature's part of the search page: a card per kind it has in `q.results`, nothing if there is none.
-pub fn Quark.online_results(_q: Quark, mut _v: ui.View<Msg>, _kind: str) {}
+pub fn Quark.online_results(q: Quark, mut v: ui.View<Msg>, kind: str) {
+    if kind == "places" { return }
+    let all = q.results.lookup(kind) ?? []
+    for i in all { q.card(mut v, i.key) { mut v => q.article_draw(mut v, i) } }
+}
+
+fn Quark.source_of(q: Quark, item: Item) -> str { if item.kind == .Track { "Open in Spotify" } else if item.kind == .Article { q.t("wikipedia_source") } else { "" } }
+fn picture_of(item: Item) -> str { json_text(json_get(item.data, "image")) }
+
+fn Quark.article_draw(q: Quark, mut v: ui.View<Msg>, item: Item) {
+    let t = q.theme
+    let press = v.style(ui.Style { pressed_bg: .Some(color(t.on_surface, 0.1)) })
+    let (image, site) = (picture_of(item), item.kind == .Website)
+    let name = q.name_of(item)
+    v.col("a", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0), style: press }) { mut v =>
+        v.row("h", ui.Box { gap: 16.0, align: if site { .Start } else { .Center } }) { mut v =>
+            v.col("t", ui.Box { gap: 4.0 }) { mut v =>
+                words(mut v, "n", name, if site { .TitleSmall } else { .Title }, t.on_surface)
+                if site { words(mut v, "s", item.sub, .BodySmall, t.on_surface_variant) } else { words(mut v, "s", q.source_of(item), .LabelSmall, t.secondary) }
+            }
+            if !image.is_empty() { q.image(mut v, "p", "url:$image", 72.0, 72.0, t.shape_s) }
+            else if site && item.icon.starts_with("url:") { q.image(mut v, "p", item.icon, 48.0, 48.0, t.shape_s) }
+        }
+        if !site { words(mut v, "x", item.sub, .BodySmall, t.on_surface_variant) }
+    }
+    v.on_click(.Items(.Tap(item.key.clone())))
+    v.on_right_click(.Items(.Hold(item.key.clone())))
+    v.describe_label(name)
+}
+
+/// What a details sheet shows about an article, song or website.
+pub fn Quark.online_rows(q: Quark, mut v: ui.View<Msg>, item: Item) {
+    if item.kind != .Article && item.kind != .Track && item.kind != .Website { return }
+    let image = picture_of(item)
+    if !image.is_empty() {
+        let w = std.num.min(q.width - q.edges.left - q.edges.right, 640.0) - 48.0
+        v.row("pic", ui.Box { pad: ui.Insets.xy(24.0, 8.0) }) { mut v => q.image(mut v, "p", "url:$image", w, w * 9.0 / 16.0, q.theme.shape_m) }
+    }
+    if item.kind != .Track { v.col("about", ui.Box { pad: ui.Insets.xy(24.0, 8.0) }) { mut v => words(mut v, "t", item.sub, .Body, q.theme.on_surface) } }
+    q.pref_row(mut v, "open", "open_in_new_24px", if item.kind == .Track { q.source_of(item) } else { q.t("search_action_open_url") }, "", .Items(.Open(item.clone())))
+    if item.kind != .Track { q.pref_row(mut v, "share", "share_24px", q.t("menu_share"), "", .Online(.Share(item.clone()))) }
+}
+
 /// Pop-ups, sheets and dialogs, drawn over everything else.
 pub fn Quark.online_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
 /// Closes this feature's topmost overlay or inner screen; false if there was none.
 pub fn Quark.online_back(mut _q: Quark) -> bool { false }
+
+test "addresses are recognized, numbers and words are not" {
+    assert site_address("example.com") == "https://example.com" && site_address("a.org/x?y=1") == "https://a.org/x?y=1"
+    assert site_address("192.168.1.1") == "https://192.168.1.1" && site_address("http://box") == "http://box"
+    for s in ["quark", "3.14", "two words.com", ".hidden", "end.", "https://"] { assert site_address(s) == "" }
+    assert wiki_api("https://de.wikipedia.org") == "https://de.wikipedia.org/w/api.php" && wiki_api("https://ca.wikipedia.org/") == "https://ca.wikipedia.org/w/api.php"
+    assert wiki_api("https://my.wiki/api.php") == "https://my.wiki/api.php"
+}
+
+test "a page's head gives its title, text and pictures" {
+    let html = "<!doctype html><html><head><!-- <title>no</title> --><script>if (a<b) \"<title>bad</title>\"</script><title>Plain &amp; old</title>\n<meta name=description content=\"It&#8217;s   <b>here</b>\"><meta property=\"og:image\" content='/pic.png'><link rel=\"icon\" href=\"i.svg\"><link rel=\"shortcut icon\" href=\"fav.ico\"></head><body></body>"
+    let Option.Some(i) = read_site(html, "https://a.org/dir/page") else { assert false; return }
+    assert i.label == "Plain & old" && i.sub == "It’s here"
+    assert json_text(json_get(i.data, "image")) == "https://a.org/pic.png" && i.icon == "url:https://a.org/dir/fav.ico"
+    assert plain_text("<p>x&#x1F600;y</p> &bogus; &") == "x😀y &bogus; &"
+}
+
+test "an article is read, and an empty answer is none" {
+    let Option.Some(i) = read_article("{\"query\":{\"pages\":{\"7\":{\"pageid\":7,\"title\":\"Saturn\",\"extract\":\"<p><b>Saturn</b> is\\n big</p>...\",\"fullurl\":\"https://e.org/wiki/Saturn\"}}}}", "https://e.org") else { assert false; return }
+    assert i.key == "wikipedia://https://e.org:7" && i.sub == "Saturn is big..." && json_int(i.data, "id") == 7
+    assert read_article("{\"batchcomplete\":\"\"}", "x") is .None && read_article("", "x") is .None
+}
+
+fn sample_tune(rank: u64, title: str, artist: str) -> Tune { Tune { rank, title: title.clone(), artist: artist.clone(), album: "", art: "" } }
+
+test "music is merged: duplicates once, songs first, guesses dropped" {
+    let m = merge_songs([sample_tune(1, "Discovery", "Daft Punk"), sample_tune(0, "Get Lucky", "Daft Punk, Pharrell"), sample_tune(0, "Get Lucky (Radio Edit)", "daft punk"), sample_tune(2, "Kariya", "Kariya")], "daft")
+    assert m.len() == 2 && m[0].title == "Get Lucky" && m[1].title == "Discovery"
+    assert merge_songs([sample_tune(0, "Kesariya", "Arijit Singh"), sample_tune(2, "Kariya", "Kariya")], "arijit kes").len() == 1
+    let read = read_songs("{\"data\":[{\"title\":\"T\",\"artist\":{\"name\":\"A\"},\"album\":{\"title\":\"B\",\"cover_medium\":\"https:\\/\\/c\"}}]}", "track")
+    assert read[0].art == "https://c" && song_item(read[0]).sub == "Song · A · B"
+}

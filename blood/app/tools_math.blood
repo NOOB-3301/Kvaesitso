@@ -418,9 +418,11 @@ fn attribute(tag: str, name: str) -> str {
     let at = (tag.find("$name=") catch { NotFound => return "" }) + name.len() + 1
     if at >= tag.len() { return "" }
     let quote = tag.byte(at)
-    let end = at + 1
-    while end < tag.len() && tag.byte(end) != quote { end += 1 }
-    tag[at + 1..end].clone()
+    let bare = quote != '"' && quote != '\''
+    let from = if bare { at } else { at + 1 }
+    let end = from
+    while end < tag.len() && (if bare { tag.byte(end) > ' ' } else { tag.byte(end) != quote }) { end += 1 }
+    tag[from..end].clone()
 }
 
 /// The ISO code for a sign such as € in the user's country.
