@@ -136,7 +136,7 @@ test "an old backup is restored after a yes, and only a backup is offered" {
         ("meta", "{\"format\":\"1.9\"}")
         ("settings.json", "{\"gridColumnCount\":4}")
         ("favorites.0000", "[{\"key\":\"app://a:A\",\"type\":\"app\",\"visibility\":2,\"launchCount\":7,\"pinPosition\":1,\"searchable\":\"{}\",\"weight\":0.5}]")
-        ("favorites.0001", "[{\"key\":\"app://b:B\",\"type\":\"app\",\"visibility\":0,\"launchCount\":3,\"pinPosition\":0,\"searchable\":\"{}\",\"weight\":0.1}]")
+        ("favorites.0001", "[{\"key\":\"app://b:B\",\"type\":\"app\",\"visibility\":0,\"launchCount\":3,\"pinPosition\":0,\"searchable\":\"{}\",\"weight\":0.1},{\"key\":\"shortcut://c/x\",\"type\":\"shortcut\",\"launchCount\":2,\"pinPosition\":0,\"searchable\":\"{}\",\"weight\":0.1},{\"key\":\"spotifycatalog://s\",\"type\":\"spotifycatalog\",\"launchCount\":2,\"pinPosition\":0,\"searchable\":\"{\\\"label\\\":\\\"Song\\\",\\\"image\\\":\\\"https://i/a.jpg\\\"}\",\"weight\":0.1}]")
         ("customizations.0000", "[{\"key\":\"app://b:B\",\"value\":\"Bee\",\"type\":\"label\"}]")
         ("searchactions.0000", "[{\"position\":1,\"type\":\"call\"},{\"position\":0,\"type\":\"url\",\"customIcon\":\"asset.searchaction.0000\"}]")
         ("asset.searchaction.0000", "/x/icon")
@@ -149,6 +149,12 @@ test "an old backup is restored after a yes, and only a backup is offered" {
     assert q.prefs.int("gridColumnCount") == 4 && q.prefs.flag("wallpaperBlur")
     assert q.pinned("app://a:A") && q.hidden_level("app://a:A") == 2 && q.weight_of("app://b:B") > 0.05
     assert json_text(json_get(q.tools.rows[0], "customIcon")) == "/x/icon" && json_text(json_get(q.tools.rows[1], "type")) == "call"
+    if q.item_find("app://b:B") is .Some(i) { assert i.icon == "icon:app://b:B" } else { assert false }
+    // The shortcut stays out until Android names it.
+    let shown = q.favorites(true, 0)
+    assert shown.len() == 1 && shown[0].icon == "url:https://i/a.jpg"
+    q.items_receive(SHORTCUTS, mut backup_message([("shortcut://c/x", "{}"), ("Timer", "Clock")]))
+    assert q.favorites(true, 0).len() == 2
     let order = ""
     for w in q.widgets.all { order.push("${w.id}${w.page} ") }
     assert order == "w0 f1 m0 "
