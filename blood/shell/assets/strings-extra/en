@@ -2,3 +2,4 @@ app_name=Quark
 menu_move_up=Move up
 menu_move_down=Move down
 menu_unhide=Show again
+gesture_unavailable=This gesture needs Android's accessibility access, which Quark leaves out so payment apps keep working

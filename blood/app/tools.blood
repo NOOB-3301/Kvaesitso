@@ -18,3 +18,5 @@ pub fn Quark.tools_results(_q: Quark, mut _v: ui.View<Msg>) {}
 pub fn Quark.tools_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
 /// Closes this feature's topmost overlay or inner screen; false if there was none.
 pub fn Quark.tools_back(mut _q: Quark) -> bool { false }
+/// The filter chips under the search field.
+pub fn Quark.tools_filters(_q: Quark, mut _v: ui.View<Msg>) {}

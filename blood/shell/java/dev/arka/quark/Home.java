@@ -35,6 +35,9 @@ public final class Home extends Activity {
     /** Above Blood's surface; hosted widgets go here. */
     FrameLayout layer;
 
+    /** False once another app covers home; the home button then returns here instead of being a gesture. */
+    private boolean shown;
+
     interface Job { void run() throws Exception; }
 
     @SuppressWarnings("unchecked") <T extends Feature> T feature(Class<T> type) {
@@ -107,9 +110,9 @@ public final class Home extends Activity {
     }
 
     @Override protected void onStart() { super.onStart(); for (Feature f : features) f.start(); }
-    @Override protected void onResume() { super.onResume(); for (Feature f : features) f.resume(); }
+    @Override protected void onResume() { super.onResume(); shown = true; for (Feature f : features) f.resume(); }
     @Override protected void onPause() { for (Feature f : features) f.pause(); super.onPause(); }
-    @Override protected void onStop() { for (Feature f : features) f.stop(); super.onStop(); }
+    @Override protected void onStop() { shown = false; for (Feature f : features) f.stop(); super.onStop(); }
 
     @Override protected void onDestroy() {
         for (Feature f : features) f.destroy();
@@ -122,7 +125,7 @@ public final class Home extends Activity {
     /** The home button, while Quark is already open. */
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (Intent.ACTION_MAIN.equals(intent.getAction())) send(HOME, new Bridge.Out());
+        if (Intent.ACTION_MAIN.equals(intent.getAction())) send(HOME, new Bridge.Out().u32(shown ? 1 : 0));
     }
 
     @Override public void onConfigurationChanged(Configuration c) { super.onConfigurationChanged(c); systemChanged(); }

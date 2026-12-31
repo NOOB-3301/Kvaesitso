@@ -1,28 +1,530 @@
 /// The launcher's pages, gestures between them, the search bar, system bars and wallpaper effects.
 namespace quark
 
-pub struct Scaffold { stub: bool = false }
+@derive(Eq, Copy, Show)
+pub enum Swipe { None, Up, Down, Left, Right, Zoom }
+
+@derive(Eq, Copy)
+enum Drag { Idle, Undecided, Ours, Theirs }
+
+/// Where a move without a finger is heading: a critically damped spring.
+@derive(Copy)
+struct Glide { on: bool = false, from: f32 = 0.0, to: f32 = 0.0, speed: f32 = 0.0, since: u64 = 0 }
+
+pub struct Scaffold {
+    /// How the page beside home is reached; it leaves the opposite way.
+    swipe: Swipe = .None
+    /// The page beside home, or `.Home` while a gesture runs `action` instead.
+    over: Page = .Home
+    /// The widgets page shown: 0 is the default one.
+    pub widget_page: u64 = 0
+    action: str = ""
+    /// 0 at home, 1 on the other page.
+    at: f32 = 0.0
+    drag: Drag = .Idle
+    was_open: bool = false
+    glide: Glide = Glide {}
+    now: u64 = 0
+    last_tap: u64 = 0
+    /// Where Back leaves the settings to.
+    before_settings: Page = .Home
+    home_scroll: std.cell.Cell<u64> = std.cell.Cell.new(0)
+    page_scroll: std.cell.Cell<u64> = std.cell.Cell.new(0)
+    at_top: bool = true
+    at_bottom: bool = true
+    scrolled: f32 = 0.0
+    /// How far scrolling has pushed the search bar out of view.
+    bar_away: f32 = 0.0
+    menu: bool = false
+    pub show_filters: bool = false
+    /// The last look sent to Java.
+    look_blur: u32 = 0xFFFFFFFFu32
+    look_flags: u32 = 0
+}
 
 @derive(Eq)
-pub enum ScaffoldMsg { None }
+pub enum ScaffoldMsg { Tap, Hold, OpenSearch, Clear, Menu, Wallpaper, Settings, Help, Filters }
 
-pub fn Quark.scaffold_on(mut q: Quark, move m: ScaffoldMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.scaffold.stub = true }
-pub fn Quark.scaffold_load(mut q: Quark) { q.scaffold.stub = false }
-pub fn Quark.scaffold_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.scaffold.stub = false }
-pub fn Quark.scaffold_draw(q: Quark, mut v: ui.View<Msg>) {
-    v.col("home", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(16.0, 80.0) }) { mut v =>
-        q.card(mut v, "c") { mut v =>
-            words(mut v, "w", q.t("app_name"), .Headline, q.theme.on_surface)
-            q.switch_row(mut v, "s", "search_24px", q.t("settings"), q.system.locale, q.page == .Search, .Go(.Search))
+/// Blur and system bars: blur radius in points, then flags.
+const LOOK: u32 = 101
+/// An Android action by its gesture name.
+const ACT_GLOBAL: u32 = 102
+const HAPTIC: u32 = 103
+
+const BAR_H: f32 = 56.0
+/// How far a pull or an action's swipe has to go in full.
+const PULL: f32 = 128.0
+const FLING: f32 = 125.0
+
+pub fn Quark.scaffold_on(mut q: Quark, move m: ScaffoldMsg, mut _cmds: ui.Cmds<Msg>) {
+    match m {
+        .Tap => {
+            if q.scaffold.now - q.scaffold.last_tap < 350_000_000 { q.scaffold.last_tap = 0; q.tapped("gesturesDoubleTap") } else { q.scaffold.last_tap = q.scaffold.now }
         }
-        q.field(mut v, "query", q.t("search_bar_placeholder"), ui.Style { color: .Some(color(0xFFFFFFu32, 1.0)) })
+        .Hold => { q.call(HAPTIC, std.bytes.Bytes.new()); q.tapped("gesturesLongPress") }
+        .OpenSearch => q.scaffold_go(.Search)
+        .Clear => { q.type_in("query", ""); q.search() }
+        .Menu => q.scaffold.menu = !q.scaffold.menu
+        .Wallpaper => { q.scaffold.menu = false; q.intent("android.intent.action.SET_WALLPAPER", "", "") }
+        .Settings => { q.scaffold.menu = false; q.go(.Settings) }
+        .Help => { q.scaffold.menu = false; q.intent("android.intent.action.VIEW", "https://kvaesitso.mm20.de/docs/user-guide", "") }
+        .Filters => q.scaffold.show_filters = !q.scaffold.show_filters
     }
 }
+
+pub fn Quark.scaffold_load(mut q: Quark) { q.scaffold.look_blur = 0xFFFFFFFFu32 }
+
+pub fn Quark.scaffold_receive(mut q: Quark, code: u32, mut r: Reader) {
+    if code != IN_HOME { return }
+    // 1 when home was already in front: then the button is a gesture of its own.
+    let front = r.u32() == 1
+    let covered = q.covered.get() || q.scaffold.menu
+    for _ in 0..8 { if !q.close_overlay() { break } }
+    if q.page == .Settings { q.page = .Home; q.scaffold.before_settings = .Home; q.reset_page(); return }
+    if !front { q.reset_page() }
+    else if q.page != .Home { q.settle(0.0, 0.0) }
+    else if !covered { q.tapped("gesturesHomeButton") }
+}
+
+/// Runs a tap gesture's action.
+fn Quark.tapped(mut q: Quark, name: str) {
+    if q.page != .Home || q.scaffold.swipe != .None { return }
+    if q.aim(name, .Zoom) { q.settle(1.0, 0.0) }
+}
+
+/// Points the scaffold at what a gesture setting opens; false if it does nothing.
+fn Quark.aim(mut q: Quark, name: str, swipe: Swipe) -> bool {
+    let kind = json_text(q.prefs.member(name, "type"))
+    let (over, action): (Page, str) = match kind {
+        "no_action" | "" => { return false }
+        "search" => (.Search, "")
+        "widgets" => {
+            let target = json_text(q.prefs.member(name, "target"))
+            let page: u64 = match target { "Widgets2" => 1, "Widgets3" => 2, "Widgets4" => 3, _ => 0 }
+            if page == 0 && q.prefs.flag("homeScreenWidgets") { return false }
+            q.scaffold.widget_page = page
+            (.Widgets, "")
+        }
+        "launch" => (.Home, "launch:${json_text(q.prefs.member(name, "key"))}")
+        _ => (.Home, kind)
+    }
+    q.scaffold.over = over
+    q.scaffold.action = action
+    q.scaffold.swipe = swipe
+    true
+}
+
+/// Search pulled down and actions follow the finger only a little; pages opened by a swipe move with it.
+fn Scaffold.pulls(s: Scaffold) -> bool { s.over == .Home || s.swipe == .Zoom || (s.over == .Search && s.swipe == .Down) }
+
+fn Quark.span(q: Quark) -> f32 {
+    if q.scaffold.pulls() { return PULL }
+    std.num.max(if q.scaffold.swipe == .Left || q.scaffold.swipe == .Right { q.width } else { q.height }, 1.0)
+}
+
+/// Lets go at `at`: glides to 0 or 1, starting with `speed` per second.
+fn Quark.settle(mut q: Quark, to: f32, speed: f32) {
+    q.scaffold.glide = Glide { on: true, from: q.scaffold.at, to, speed, since: q.scaffold.now }
+    let open = to == 1.0 && q.scaffold.over != .Home
+    if open && q.page != q.scaffold.over {
+        q.page = q.scaffold.over
+        q.scaffold.bar_away = 0.0
+        if q.page == .Search { q.search(); if q.prefs.flag("searchBarKeyboard") { q.focus("query") } }
+    }
+    if to == 0.0 && q.page != .Home { q.page = .Home; q.scaffold.menu = false; q.focus("") }
+}
+
+/// Moves on by one frame; true while there is more to come.
+pub fn Quark.scaffold_tick(mut q: Quark, now: u64) -> bool {
+    q.scaffold.now = now
+    let g = q.scaffold.glide
+    if !g.on { return false }
+    // An event may carry a time slightly ahead of the frame's.
+    let t = if now > g.since { ((now - g.since) / 1000).to_f32() / 1_000_000.0 } else { 0.0 }
+    q.scaffold.at = std.num.clamp(spring_at(g, t), 0.0, 1.0)
+    if t < 0.08 || std.f32.abs(q.scaffold.at - g.to) > 0.002 { return true }
+    q.scaffold.glide.on = false
+    q.arrive(g.to)
+    false
+}
+
+fn spring_at(g: Glide, t: f32) -> f32 {
+    let w: f32 = 20.0
+    let a = g.from - g.to
+    g.to + (a + (g.speed + w * a) * t) * std.f32.exp(0.0 - w * t)
+}
+
+fn Quark.arrive(mut q: Quark, to: f32) {
+    q.scaffold.at = to
+    if to == 0.0 {
+        if !q.typed("query").is_empty() { q.type_in("query", ""); q.search() }
+        q.reset_page()
+    } else if q.scaffold.over == .Home {
+        let action = q.scaffold.action.clone()
+        q.reset_page()
+        q.act(action)
+    }
+}
+
+/// Home, at once.
+fn Quark.reset_page(mut q: Quark) {
+    if q.page != .Settings && q.page != .Home { q.focus("") }
+    if q.page != .Settings { q.page = .Home }
+    if !q.typed("query").is_empty() { q.type_in("query", "") }
+    q.scaffold.swipe = .None
+    q.scaffold.over = .Home
+    q.scaffold.at = 0.0
+    q.scaffold.glide = Glide {}
+    q.scaffold.drag = .Idle
+    q.scaffold.menu = false
+    q.scaffold.bar_away = 0.0
+    q.scaffold.page_scroll.set(0)
+}
+
+fn Quark.act(mut q: Quark, action: str) {
+    if action == "launcher_settings" { q.go(.Settings); return }
+    if action.starts_with("launch:") {
+        let key = action[7..].clone()
+        if q.item_find(key) is .Some(item) { q.launch(item) }
+        return
+    }
+    // These need the accessibility service Quark leaves out, because payment apps flag it.
+    if action == "screen_lock" || action == "power_menu" || action == "recents" { q.toast(q.t("gesture_unavailable")); return }
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, action)
+    put_text(mut b, q.prefs.text("feedProviderPackage"))
+    q.call(ACT_GLOBAL, move b)
+}
+
+/// Opens a page as if it had been asked for by a tap.
+pub fn Quark.scaffold_go(mut q: Quark, page: Page) {
+    if page == .Settings {
+        if q.page != .Settings { q.scaffold.before_settings = q.page; q.page = .Settings; q.focus("") }
+        return
+    }
+    if q.page == .Settings { q.page = q.scaffold.before_settings; return }
+    if page == q.page { return }
+    if page == .Home { q.settle(0.0, 0.0); return }
+    // From one page straight to the other there is no home to pass.
+    let beside = q.page != .Home
+    q.scaffold.over = page
+    q.scaffold.swipe = .Zoom
+    q.settle(1.0, 0.0)
+    if beside { q.scaffold.glide.on = false; q.scaffold.at = 1.0 }
+}
+
+/// A finger scrolling, before anything else sees it. True if the scaffold keeps the event. Phases are Android's
+/// gesture phases (2 began, 3 moved, 5 ended, 6 cancelled); `coast` is the same for the fling afterwards.
+pub fn Quark.scaffold_scroll(mut q: Quark, phase: u32, coast: u32, dx: f32, dy: f32, vx: f32, vy: f32) -> bool {
+    if coast != 0 { return q.scaffold.drag == .Ours }
+    if phase == 2 {
+        if q.scaffold.glide.on { q.scaffold.glide.on = false; q.arrive(q.scaffold.glide.to) }
+        q.scaffold.drag = .Undecided
+        q.scaffold.was_open = q.page != .Home
+    }
+    if q.scaffold.drag == .Undecided && (dx != 0.0 || dy != 0.0) { q.scaffold.drag = if q.takes(dx, dy) { .Ours } else { .Theirs } }
+    if q.scaffold.drag != .Ours { return false }
+    let along: f32 = match q.scaffold.swipe { .Up => 0.0 - 1.0, .Left => 0.0 - 1.0, _ => 1.0 }
+    let sideways = q.scaffold.swipe == .Left || q.scaffold.swipe == .Right
+    // Pulled and tapped pages leave by being pulled down, so there the same direction closes.
+    let sign = if q.scaffold.was_open && q.scaffold.pulls() { 0.0 - 1.0 } else { along }
+    let step = (if sideways { dx } else { dy }) * sign / q.span()
+    let before = q.scaffold.at
+    q.scaffold.at = std.num.clamp(before + step, 0.0, 1.0)
+    if q.scaffold.pulls() && (before > 0.5) != (q.scaffold.at > 0.5) { q.call(HAPTIC, std.bytes.Bytes.new()) }
+    if phase == 5 || phase == 6 {
+        let speed = (if sideways { vx } else { vy }) * sign
+        // Typed text is not thrown away by a flick.
+        let flick = !(q.scaffold.was_open && q.page == .Search && !q.typed("query").is_empty())
+        let to: f32 = if phase == 6 { if q.scaffold.was_open { 1.0 } else { 0.0 } }
+            else if flick && speed > FLING { 1.0 } else if flick && speed < 0.0 - FLING { 0.0 }
+            else if q.scaffold.at > 0.5 { 1.0 } else { 0.0 }
+        q.settle(to, std.num.clamp(speed / q.span(), 0.0 - 12.0, 12.0))
+    }
+    true
+}
+
+/// Whether a drag starting this way moves between pages.
+fn Quark.takes(mut q: Quark, dx: f32, dy: f32) -> bool {
+    if q.page == .Settings || q.covered.get() { return false }
+    let sideways = std.f32.abs(dx) > std.f32.abs(dy)
+    if q.page != .Home {
+        let s = q.scaffold.swipe
+        if sideways { return (s == .Left && dx > 0.0) || (s == .Right && dx < 0.0) }
+        if s == .Down && !q.scaffold.pulls() { return dy < 0.0 && q.scaffold.at_bottom }
+        return (s == .Up || q.scaffold.pulls()) && dy > 0.0 && q.scaffold.at_top
+    }
+    if sideways { return if dx < 0.0 { q.aim("gesturesSwipeLeft", .Left) } else { q.aim("gesturesSwipeRight", .Right) } }
+    if dy < 0.0 { q.scaffold.at_bottom && q.aim("gesturesSwipeUp", .Up) } else { q.scaffold.at_top && q.aim("gesturesSwipeDown", .Down) }
+}
+
 /// Enter in the search field.
-pub fn Quark.scaffold_submit(mut q: Quark) { q.scaffold.stub = false }
+pub fn Quark.scaffold_submit(mut q: Quark) {
+    if q.prefs.flag("searchLaunchOnEnter") { if q.best_match() is .Some(item) { q.launch(item); return } }
+    q.focus("")
+}
+
+fn Quark.close_overlay(mut q: Quark) -> bool {
+    if q.scaffold.menu { q.scaffold.menu = false; return true }
+    q.themes_back() || q.backup_back() || q.settings_back() || q.widgets_back() || q.items_back() || q.local_back() || q.online_back() || q.tools_back()
+}
+
 /// Back was pressed or swiped while `scaffold_can_go_back`.
-pub fn Quark.scaffold_back(mut q: Quark) { q.go(.Home) }
+pub fn Quark.scaffold_back(mut q: Quark) {
+    if q.close_overlay() { return }
+    if q.page == .Settings { q.page = q.scaffold.before_settings } else if q.page != .Home { q.settle(0.0, 0.0) }
+}
+
+/// The finger of a back swipe moves (0 to 1), or lifted without going back (`.None`).
+pub fn Quark.scaffold_peek(mut q: Quark, progress: Option<f32>) {
+    if q.page == .Home || q.page == .Settings || q.covered.get() { return }
+    match progress {
+        .Some(p) => { q.scaffold.glide.on = false; q.scaffold.at = 1.0 - 0.15 * std.num.clamp(p, 0.0, 1.0) }
+        .None => q.settle(1.0, 0.0)
+    }
+}
+
 /// Whether Back has something to close; at the home page Android keeps it.
-pub fn Quark.scaffold_can_go_back(q: Quark) -> bool { q.page != .Home }
-/// After every drawn frame: tell Java where hosted widgets are, and what the wallpaper and bars should look like.
-pub fn Quark.scaffold_shown(mut q: Quark, _w: ui.Scene<Msg>) { q.scaffold.stub = false }
+pub fn Quark.scaffold_can_go_back(q: Quark) -> bool { q.page != .Home || q.covered.get() || q.scaffold.menu }
+
+/// After every drawn frame: where the page is scrolled, and what the wallpaper and bars should look like.
+/// True if that calls for another frame.
+pub fn Quark.scaffold_shown(mut q: Quark, w: ui.Scene<Msg>) -> bool {
+    q.widgets_shown(w)
+    let id = ui.Id { bits: if q.page == .Home { q.scaffold.home_scroll.get() } else { q.scaffold.page_scroll.get() } }
+    let (y, most): (f32, f32) = if id.bits == 0 { (0.0, 0.0) } else { (w.scroll_of(id), if w.scroll_range_of(id) is .Some(r) { r.most } else { 0.0 }) }
+    let moved = y - q.scaffold.scrolled
+    q.scaffold.scrolled = y
+    q.scaffold.at_top = y <= 1.0
+    q.scaffold.at_bottom = y >= most - 1.0
+    let away = q.scaffold.bar_away
+    let limit = BAR_H + 24.0 + q.edges.top
+    if q.prefs.flag("searchBarFixed") || q.scaffold.at_top { q.scaffold.bar_away = 0.0 }
+    else if std.f32.abs(moved) < q.height { q.scaffold.bar_away = std.num.clamp(away + moved, 0.0, limit) }
+    q.send_look()
+    q.scaffold.bar_away != away
+}
+
+fn Quark.send_look(mut q: Quark) {
+    if !q.loaded { return }
+    let p = q.prefs
+    let on = if q.page == .Settings { 1.0 } else if q.scaffold.over == .Home { 0.0 } else { q.scaffold.at }
+    // In steps, because Android redraws its windows for each new radius.
+    let steps: f32 = 8.0
+    let blur = if p.flag("wallpaperBlur") { std.f32.round(on * steps) / steps * p.num("wallpaperBlurRadius").to_f32() } else { 0.0 }
+    let auto = if on > 0.5 { !q.theme.dark } else { q.system.wallpaper_is_light }
+    let flags: u32 = 0
+    let bit: u32 = 1
+    for name in ["systemBarsStatusColors", "systemBarsNavColors"] {
+        let dark_icons = match p.text(name) { "Dark" => on <= 0.5 || !q.theme.dark, "Light" => on > 0.5 && !q.theme.dark, _ => auto }
+        if dark_icons { flags = flags | bit }
+        bit = 2
+    }
+    if p.flag("systemBarsHideStatus") { flags = flags | 4 }
+    if p.flag("systemBarsHideNav") { flags = flags | 8 }
+    if p.text("uiOrientation") != "Auto" { flags = flags | 16 }
+    if blur.to_u32() == q.scaffold.look_blur && flags == q.scaffold.look_flags { return }
+    q.scaffold.look_blur = blur.to_u32()
+    q.scaffold.look_flags = flags
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(q.scaffold.look_blur)
+    b.push_u32_le(flags)
+    q.call(LOOK, move b)
+}
+
+// Drawing
+
+pub fn Quark.scaffold_draw(q: Quark, mut v: ui.View<Msg>) {
+    q.covered.set(false)
+    if !q.loaded || q.width <= 0.0 { return }
+    let dim = v.style(ui.Style { bg: if q.prefs.flag("wallpaperDim") && q.theme.dark { .Some(color(0, 0.3)) } else { .None } })
+    v.stack("root", ui.Box { style: dim, ..ui.Box.fill() }) { mut v =>
+        if q.page != .Settings {
+            if q.scaffold.over != .Home && q.scaffold.at > 0.0 {
+                let shade = v.style(ui.Style { bg: .Some(color(q.theme.surface_container, q.theme.background_alpha * q.scaffold.at)) })
+                v.rect("shade", ui.Box { style: shade, ..ui.Box.fill() })
+            }
+            let sign: f32 = if q.scaffold.swipe == .Up || q.scaffold.swipe == .Left { 0.0 - 1.0 } else { 1.0 }
+            let sideways = q.scaffold.swipe == .Left || q.scaffold.swipe == .Right
+            let pull = if q.scaffold.swipe == .Zoom { 0.0 } else { q.scaffold.at * 48.0 }
+            let away = if q.scaffold.pulls() { pull } else { q.scaffold.at * q.span() } * sign
+            if q.scaffold.at < 1.0 {
+                let fade = if q.scaffold.over == .Home { 1.0 - q.scaffold.at * 0.5 } else if q.scaffold.pulls() { 1.0 - q.scaffold.at } else { std.num.max(1.0 - q.scaffold.at * 2.0, 0.0) }
+                q.placed(mut v, "home", if sideways { away } else { 0.0 }, if sideways { 0.0 } else { away }, fade, 1.0 - q.scaffold.at * 0.03) { mut v => q.home_draw(mut v) }
+            }
+            if q.scaffold.over != .Home && q.scaffold.at > 0.0 {
+                let from = if q.scaffold.pulls() { 0.0 } else { away - q.span() * sign }
+                let fade = if q.scaffold.pulls() { q.scaffold.at } else { std.num.max(q.scaffold.at * 2.0 - 1.0, 0.0) }
+                q.placed(mut v, if q.scaffold.over == .Search { "search" } else { "widgets" }, if sideways { from } else { 0.0 }, if sideways { 0.0 } else { from }, fade, 0.97 + q.scaffold.at * 0.03) { mut v =>
+                    if q.scaffold.over == .Search { q.search_draw(mut v) } else { q.widget_page_draw(mut v) }
+                }
+            }
+            if q.scaffold.over == .Home && q.scaffold.at > 0.0 { q.action_hint(mut v) }
+            q.bar_draw(mut v)
+            if q.scaffold.menu { q.menu_draw(mut v) }
+        } else {
+            let page = v.style(ui.Style { bg: .Some(color(q.theme.surface_container, 1.0)), fade_enter: true })
+            v.stack("settings", ui.Box { style: page, ..ui.Box.fill() }) { mut v => q.settings_draw(mut v) }
+        }
+        q.local_overlay(mut v)
+        q.online_overlay(mut v)
+        q.tools_overlay(mut v)
+        q.items_overlay(mut v)
+        q.widgets_overlay(mut v)
+        q.settings_overlay(mut v)
+        q.themes_overlay(mut v)
+        q.backup_overlay(mut v)
+    }
+}
+
+/// A screen-sized page moved by `x`, `y`.
+fn Quark.placed(q: Quark, mut v: ui.View<Msg>, key: str, x: f32, y: f32, opacity: f32, scale: f32, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { opacity, scale, group_opacity: opacity < 1.0 })
+    v.col(key, ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0 - x, bottom: 0.0 - y }, ..ui.Box.fill() }) { mut v =>
+        v.stack("p", ui.Box { style: st, w: .Fixed(q.width), h: .Fixed(q.height) }) { mut v => body(mut v) }
+    }
+}
+
+fn Quark.bar_hidden(q: Quark) -> bool { q.prefs.text("searchBarStyle") == "Hidden" }
+
+/// Room the system bars and the search bar take from a page.
+fn Quark.page_pad(q: Quark, bar: bool) -> ui.Insets {
+    let low = q.prefs.flag("searchBarBottom")
+    let room = if bar { BAR_H + 16.0 + if q.scaffold.show_filters { 48.0 } else { 0.0 } } else { 8.0 }
+    ui.Insets { left: 8.0 + q.edges.left, right: 8.0 + q.edges.right, top: q.edges.top + if low { 8.0 } else { room }, bottom: q.edges.bottom + if low { room } else { 8.0 } }
+}
+
+fn Quark.home_draw(q: Quark, mut v: ui.View<Msg>) {
+    v.rect("touch", ui.Box.fill())
+    v.on_click(.Scaffold(.Tap))
+    v.on_right_click(.Scaffold(.Hold))
+    v.decorative()
+    let pad = q.page_pad(!q.bar_hidden())
+    let room = std.num.max(q.height - pad.top - pad.bottom, 100.0)
+    if q.prefs.flag("homeScreenWidgets") {
+        v.scroll("s", ui.Box.fill()) { mut v =>
+            v.col("in", ui.Box { gap: 8.0, pad }) { mut v =>
+                q.clock_draw(mut v, if q.prefs.flag("clockWidgetFillHeight") { room } else { 0.0 })
+                q.widgets_draw(mut v, 0)
+            }
+        }
+        q.scaffold.home_scroll.set(v.last_id().bits)
+        return
+    }
+    q.scaffold.home_scroll.set(0)
+    v.col("in", ui.Box { pad, ..ui.Box.fill() }) { mut v => q.clock_draw(mut v, room) }
+}
+
+fn Quark.search_draw(q: Quark, mut v: ui.View<Msg>) {
+    v.scroll("s", ui.Box.fill()) { mut v =>
+        v.row("mid", ui.Box { justify: .Center }) { mut v =>
+            v.col("in", ui.Box { gap: 8.0, max_w: 916.0, min_h: q.height, justify: if q.prefs.flag("searchResultsReversed") { .End } else { .Start }, pad: q.page_pad(true) }) { mut v =>
+                if q.prefs.flag("searchResultsReversed") { q.online_results(mut v); q.local_results(mut v); q.tools_results(mut v); q.items_results(mut v) }
+                else { q.items_results(mut v); q.tools_results(mut v); q.local_results(mut v); q.online_results(mut v) }
+            }
+        }
+    }
+    q.scaffold.page_scroll.set(v.last_id().bits)
+}
+
+fn Quark.widget_page_draw(q: Quark, mut v: ui.View<Msg>) {
+    v.scroll("s${q.scaffold.widget_page}", ui.Box.fill()) { mut v =>
+        v.row("mid", ui.Box { justify: .Center }) { mut v =>
+            v.col("in", ui.Box { gap: 8.0, max_w: 916.0, min_h: q.height, pad: q.page_pad(!q.bar_hidden()) }) { mut v => q.widgets_draw(mut v, q.scaffold.widget_page) }
+        }
+    }
+    q.scaffold.page_scroll.set(v.last_id().bits)
+}
+
+/// The symbol of the action a swipe is about to run, filling up as it gets there.
+fn Quark.action_hint(q: Quark, mut v: ui.View<Msg>) {
+    let res = match q.scaffold.action {
+        "notifications" => "notifications_24px", "quick_settings" => "settings_24px", "screen_lock" => "lock_24px"
+        "power_menu" => "power_settings_new_24px", "launcher_settings" => "settings_24px", _ => "apps_24px"
+    }
+    let (align, justify): (ui.Align, ui.Justify) = match q.scaffold.swipe { .Up => (.Center, .End), .Down => (.Center, .Start), .Left => (.End, .Center), .Right => (.Start, .Center), _ => (.Center, .Center) }
+    v.col("hint", ui.Box { align, justify, pad: ui.Insets { left: 32.0, right: 32.0, top: q.edges.top + 48.0, bottom: q.edges.bottom + 48.0 }, ..ui.Box.fill() }) { mut v =>
+        let ready = q.scaffold.at > 0.5
+        let disc = v.style(ui.Style { bg: .Some(color(if ready { q.theme.primary } else { q.theme.surface_container }, 1.0)), radius: 32.0, opacity: std.num.min(q.scaffold.at * 2.0, 1.0), scale: 0.6 + 0.4 * q.scaffold.at, group_opacity: true })
+        v.col("disc", ui.Box { align: .Center, justify: .Center, style: disc, ..ui.Box.fixed(64.0, 64.0) }) { mut v =>
+            let known: Option<Item> = if q.scaffold.action.starts_with("launch:") { q.item_find(q.scaffold.action[7..].clone()) } else { .None }
+            if known is .Some(item) { q.item_icon(mut v, "app", item, 40.0) } else { q.icon(mut v, "i", res, 24.0, if ready { q.theme.on_primary } else { q.theme.on_surface }) }
+        }
+    }
+}
+
+fn Quark.bar_draw(q: Quark, mut v: ui.View<Msg>) {
+    let t = q.theme
+    let style = q.prefs.text("searchBarStyle")
+    let open = q.page == .Search
+    let resting = q.page == .Home && q.scaffold.at_top
+    if q.scaffold.over == .Home && q.scaffold.at > 0.0 { return }
+    if style == "Hidden" && !(q.scaffold.over == .Search && q.scaffold.at > 0.0) { return }
+    let clear = style == "Transparent" && resting
+    let dark_ink = match q.prefs.text("searchBarColors") { "Dark" => true, "Light" => false, _ => q.system.wallpaper_is_light }
+    let ink_rgb = if !clear { t.on_surface } else if dark_ink { 0x1C1B1Fu32 } else { 0xFFFFFFu32 }
+    let low = q.prefs.flag("searchBarBottom")
+    v.col("bar", ui.Box { align: .Center, justify: if low { .End } else { .Start }, pad: ui.Insets { left: 8.0 + q.edges.left, right: 8.0 + q.edges.right, top: q.edges.top + 8.0 - if low { 0.0 } else { q.scaffold.bar_away }, bottom: q.edges.bottom + 8.0 - if low { q.scaffold.bar_away } else { 0.0 } }, ..ui.Box.fill() }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(color(t.surface_container_high, if clear { 0.0 } else { 1.0 })), radius: t.shape_m, clip_children: true, shadow_blur: if !clear && !q.scaffold.at_top { 8.0 } else { 0.0 }, shadow_dy: 2.0, shadow_alpha: if !clear && !q.scaffold.at_top { 0.3 } else { 0.0 }, opacity: if style == "Hidden" { q.scaffold.at } else { 1.0 } })
+        v.col("card", ui.Box { max_w: 900.0, style: card }) { mut v =>
+            let filters = open && q.scaffold.show_filters
+            if filters && low { q.filters_draw(mut v) }
+            v.row("row", ui.Box { h: .Fixed(BAR_H), align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                q.icon(mut v, "i", "search_24px", 24.0, ink_rgb)
+                if open {
+                    q.field(mut v, "query", q.t("search_bar_placeholder"), ui.Style { bg: .Some(color(t.surface_container_high, 1.0)), color: .Some(color(ink_rgb, 1.0)), pad: ui.Insets.xy(12.0, 0.0) })
+                    if !q.typed("query").is_empty() { q.icon_button(mut v, "clear", "close_24px", q.t("action_clear"), ink_rgb, .Scaffold(.Clear)) }
+                    q.icon_button(mut v, "filter", if q.scaffold.show_filters { "filter_alt_24px_filled" } else { "filter_alt_24px" }, q.t(if q.scaffold.show_filters { "menu_hide_filters" } else { "menu_show_filters" }), ink_rgb, .Scaffold(.Filters))
+                } else {
+                    v.row("hint", ui.Box { align: .Center, pad: ui.Insets.xy(12.0, 0.0), h: .Fill }) { mut v => line(mut v, "t", q.t("search_bar_placeholder"), .TitleSmall, ink_rgb) }
+                    v.on_click(.Scaffold(.OpenSearch))
+                    v.describe_label(q.t("search_bar_placeholder"))
+                }
+                q.icon_button(mut v, "more", "more_vert_24px", q.t("action_more_actions"), ink_rgb, .Scaffold(.Menu))
+            }
+            if filters && !low { q.filters_draw(mut v) }
+        }
+    }
+}
+
+fn Quark.menu_draw(q: Quark, mut v: ui.View<Msg>) {
+    let low = q.prefs.flag("searchBarBottom")
+    v.rect("menu_out", ui.Box.fill())
+    v.on_click(.Scaffold(.Menu))
+    v.describe_label(q.t("close"))
+    v.col("menu", ui.Box { align: .End, justify: if low { .End } else { .Start }, pad: ui.Insets { left: 16.0, right: 16.0, top: q.edges.top + BAR_H + 12.0, bottom: q.edges.bottom + BAR_H + 12.0 }, ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(color(q.theme.surface_container_high, 1.0)), radius: q.theme.shape_m, clip_children: true, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.3, fade_enter: true })
+        v.col("box", ui.Box { w: .Fixed(220.0), style: st }) { mut v =>
+            q.pref_row(mut v, "w", "wallpaper_24px", q.t("wallpaper"), "", .Scaffold(.Wallpaper))
+            q.pref_row(mut v, "s", "settings_24px", q.t("settings"), "", .Scaffold(.Settings))
+            q.pref_row(mut v, "h", "help_24px", q.t("help"), "", .Scaffold(.Help))
+        }
+    }
+}
+
+fn Quark.filters_draw(q: Quark, mut v: ui.View<Msg>) { v.row("filters", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => q.tools_filters(mut v) } }
+
+test "swipes open pages and the opposite way closes them" {
+    let q = Quark { width: 400.0, height: 800.0 }
+    q.loaded = true
+    q.scaffold.now = 1_000_000_000
+    assert q.scaffold_scroll(2, 0, 0.0, 0.0 - 10.0, 0.0, 0.0)
+    let _ = q.scaffold_scroll(3, 0, 0.0, 0.0 - 500.0, 0.0, 0.0)
+    let _ = q.scaffold_scroll(5, 0, 0.0, 0.0, 0.0, 0.0)
+    assert q.page == .Search
+    while q.scaffold_tick(q.scaffold.now + 8_000_000) {}
+    assert q.scaffold.at == 1.0
+    // Scrolling the results is not ours; pulling down at the top is.
+    assert !q.scaffold_scroll(2, 0, 0.0, 0.0 - 10.0, 0.0, 0.0)
+    assert q.scaffold_scroll(2, 0, 0.0, 10.0, 0.0, 0.0)
+    let _ = q.scaffold_scroll(5, 0, 0.0, 0.0, 0.0, 900.0)
+    while q.scaffold_tick(q.scaffold.now + 8_000_000) {}
+    assert q.page == .Home && q.scaffold.swipe == .None
+    // No action on this side by default.
+    assert !q.scaffold_scroll(2, 0, 10.0, 0.0, 0.0, 0.0)
+    // A short, slow swipe goes back.
+    assert q.scaffold_scroll(2, 0, 0.0, 20.0, 0.0, 0.0)
+    let _ = q.scaffold_scroll(5, 0, 0.0, 0.0, 0.0, 0.0)
+    while q.scaffold_tick(q.scaffold.now + 8_000_000) {}
+    assert q.page == .Home
+}

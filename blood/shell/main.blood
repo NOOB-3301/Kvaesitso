@@ -82,6 +82,16 @@ fn Host.request_pictures(mut h: Host) needs { Bridge } {
     if !b.is_empty() { Bridge.call(quark.OUT_IMAGE, b.view_of()) }
 }
 
+/// Offers a scroll to the scaffold; if it is a drag between pages, whatever was pressed is let go.
+fn Host.scrolled(mut h: Host, ev: ui.engine.HostEvent, text: [u8]) -> bool {
+    let (phase, coast) = (ev.mods >> 16 & 7, ev.mods >> 19 & 7)
+    let (vx, vy) = ui.android.scroll_velocity(text)
+    // Speeds are the viewport's, so the other way round.
+    let ours = h.app.scaffold_scroll(phase, coast, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, 0.0 - vx, 0.0 - vy)
+    if ours && phase == 2 { ui.android.cancel(mut h.surface.inner.window) }
+    ours
+}
+
 fn Host.event(mut h: Host, handle: u64, ev: ui.engine.HostEvent, reduced: bool, text: [u8]) -> u32
     needs { ui.WindowHost, ui.AndroidViewHost, Bridge } {
     if !h.ready {
@@ -91,6 +101,8 @@ fn Host.event(mut h: Host, handle: u64, ev: ui.engine.HostEvent, reduced: bool, 
         Bridge.call(quark.OUT_READY, [])
     }
     h.surface.inner.window.prefer(if reduced { .Instant } else { .Full })
+    let kept: u32 = 0
+    if h.app.scaffold_tick(ev.t_ns) { h.surface.inner.window.invalidate(); kept = ui.android.REQ_WANTS_FRAME }
     let focused = h.surface.inner.window.focused()
     let field = h.field_name(focused)
     if ev.kind == ui.android.EV_EXTERNAL {
@@ -100,6 +112,8 @@ fn Host.event(mut h: Host, handle: u64, ev: ui.engine.HostEvent, reduced: bool, 
         h.surface.inner.window.invalidate()
     } else if ev.kind == ui.android.EV_BACK {
         if ev.mods == ui.android.BACK_COMMIT { h.app.scaffold_back() }
+        else if ev.mods == ui.android.BACK_CANCEL { h.app.scaffold_peek(.None) }
+        else { h.app.scaffold_peek(.Some(ev.a.to_f32() / 10000.0)) }
         h.surface.inner.window.invalidate()
     } else if ev.kind == ui.android.EV_EDGES {
         if ui.android.Edges.decode(text) is .Some(e) { h.app.edges = e.combined() }
@@ -114,6 +128,9 @@ fn Host.event(mut h: Host, handle: u64, ev: ui.engine.HostEvent, reduced: bool, 
     } else if ev.kind == ui.android.EV_SUBMIT && field is .Some(name) {
         h.app.submitted(name)
         h.surface.inner.window.invalidate()
+    } else if ev.kind == ui.engine.EV_SCROLL && h.scrolled(ev, text) {
+        h.surface.inner.window.invalidate()
+        kept = ui.android.REQ_STOP_FLING
     } else {
         if ev.kind == ui.engine.EV_RESIZE { h.app.width = ev.a.to_f32() / 16.0; h.app.height = ev.b.to_f32() / 16.0 }
         ui.android.route(mut h.surface.inner.window, mut h.app, ev)
@@ -132,11 +149,11 @@ fn Host.event(mut h: Host, handle: u64, ev: ui.engine.HostEvent, reduced: bool, 
         h.surface.step(h.app, handle)
         if h.field_name(now) is .Some(_) { if h.surface.overlay(now) { editing = 1 } }
         h.surface.show(handle)
-        h.app.scaffold_shown(h.surface.inner.window)
+        if h.app.scaffold_shown(h.surface.inner.window) { h.surface.inner.window.invalidate() }
         if std.cell.Cell.get(h.app.wants_pictures) { h.request_pictures() }
     } else if h.field_name(now) is .Some(_) { editing = 1 }
     for c in std.mem.take(mut h.app.out) { Bridge.call(c.code, c.data.view_of()) }
-    let flags = h.surface.view_requests(handle, editing, false)
+    let flags = h.surface.view_requests(handle, editing, false) | kept
     if h.app.focus_next is .Some(_) { flags = flags | ui.android.REQ_WANTS_FRAME }
     if h.app.scaffold_can_go_back() { flags = flags | ui.android.REQ_BACK | ui.android.REQ_BACK_PREVIEW }
     flags

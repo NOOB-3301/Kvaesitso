@@ -108,6 +108,7 @@ pub fn Quark.switch_row(q: Quark, mut v: ui.View<Msg>, key: str, res: str, title
 pub fn Quark.sheet(q: Quark, mut v: ui.View<Msg>, key: str, title: str, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
     let t = q.theme
     let scrim = v.style(ui.Style { bg: .Some(color(0, 0.5)), fade_enter: true })
+    q.covered.set(true)
     v.stack(key, ui.Box.fill()) { mut v =>
         v.rect("scrim", ui.Box { style: scrim, ..ui.Box.fill() })
         v.on_click(close.clone())
@@ -134,6 +135,7 @@ pub fn Quark.sheet(q: Quark, mut v: ui.View<Msg>, key: str, title: str, move clo
 pub fn Quark.dialog(q: Quark, mut v: ui.View<Msg>, key: str, title: str, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
     let t = q.theme
     let scrim = v.style(ui.Style { bg: .Some(color(0, 0.5)), fade_enter: true })
+    q.covered.set(true)
     v.stack(key, ui.Box.fill()) { mut v =>
         v.rect("scrim", ui.Box { style: scrim, ..ui.Box.fill() })
         v.on_click(close.clone())

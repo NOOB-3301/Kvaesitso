@@ -87,6 +87,8 @@ pub struct Quark {
     /// The field to focus after this event ("" to close the keyboard), see `Quark.focus`.
     pub focus_next: Option<str> = .None
     pub out: Vec<Call> = []
+    /// Set while drawing when a sheet or dialog covers the page.
+    pub covered: std.cell.Cell<bool> = std.cell.Cell.new(false)
     /// Search results by kind, replaced by each `_query` as they arrive.
     pub results: Map<str, Vec<Item>> = Map.new()
 
@@ -141,7 +143,7 @@ impl ui.App<Msg> for Quark {
     fn on(mut q: Quark, msg: Msg, mut cmds: ui.Cmds<Msg>) { quark.on(mut q, msg.clone(), mut cmds) }
 }
 
-pub fn Quark.go(mut q: Quark, page: Page) { q.page = page }
+pub fn Quark.go(mut q: Quark, page: Page) { q.scaffold_go(page) }
 
 /// A message from Java (everything but pictures).
 pub fn Quark.receive(mut q: Quark, code: u32, mut r: Reader) {
