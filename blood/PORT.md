@@ -6,6 +6,13 @@
 
 A box is ticked only after comparing with the old app on a device.
 
+## How it fits together
+- `app/core.blood` has the shared state and services. Read it first. Each feature is one Blood file (more files named `<feature>_*.blood` are fine) and one Java class in `shell/java/dev/arka/quark/`.
+- Codes between the two: the hundreds digit names the feature, see `core.blood`.
+- The scaffold draws the pages and calls `<feature>_results` on the search page, then every `<feature>_overlay`. Back asks every `<feature>_back` first.
+- Texts are the old app's string names through `q.t`, icons are its drawables through `q.icon`, settings are its `settings.json` names through `q.prefs`. New texts go into `shell/assets/strings-extra/en`, one `name=text` per line.
+- Work in a worktree with your own `APP_ID=dev.arka.quark.<name>`, and wrap every `adb` use in `scripts/with-device`.
+
 ## 0. Risks
 - [x] Blood surface over the wallpaper (translucent `BloodView`)
 - [x] Third-party widget inside a scrolling page. The root view must report no transparent region, or moved widgets are cut off. It trails the page by up to about one frame.

@@ -11,3 +11,9 @@ pub fn Quark.online_load(mut q: Quark) { q.online.stub = false }
 pub fn Quark.online_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.online.stub = false }
 pub fn Quark.online_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.online.stub = false }
 pub fn Quark.online_query(mut q: Quark, _text: str) { q.online.stub = false }
+/// This feature's part of the search page: a card per kind it has in `q.results`, nothing if there is none.
+pub fn Quark.online_results(_q: Quark, mut _v: ui.View<Msg>) {}
+/// Pop-ups, sheets and dialogs, drawn over everything else.
+pub fn Quark.online_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
+/// Closes this feature's topmost overlay or inner screen; false if there was none.
+pub fn Quark.online_back(mut _q: Quark) -> bool { false }

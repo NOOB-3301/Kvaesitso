@@ -11,3 +11,21 @@ pub fn Quark.items_load(mut q: Quark) { q.items.stub = false }
 pub fn Quark.items_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.items.stub = false }
 pub fn Quark.items_query(mut q: Quark, _text: str) { q.items.stub = false }
 pub fn Quark.items_edited(mut q: Quark, _name: str) { q.items.stub = false }
+/// This feature's part of the search page: a card per kind it has in `q.results`, nothing if there is none.
+pub fn Quark.items_results(_q: Quark, mut _v: ui.View<Msg>) {}
+/// Pop-ups, sheets and dialogs, drawn over everything else.
+pub fn Quark.items_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
+/// Closes this feature's topmost overlay or inner screen; false if there was none.
+pub fn Quark.items_back(mut _q: Quark) -> bool { false }
+/// Items as icons with labels, or as a list, following the grid settings.
+pub fn Quark.item_grid(_q: Quark, mut _v: ui.View<Msg>, _key: str, _items: [Item]) {}
+/// One item as a row: icon, label, `sub`; tap opens, long press shows details.
+pub fn Quark.item_row(_q: Quark, mut _v: ui.View<Msg>, _key: str, _item: Item) {}
+/// The favorites block with its tags; `rows` 0 means all. Used by the home dock, search page, clock and favorites widget.
+pub fn Quark.favorites_draw(_q: Quark, mut _v: ui.View<Msg>, _key: str, _rows: u64) {}
+/// Opens an item and counts the launch for the ranking.
+pub fn Quark.launch(mut q: Quark, item: Item) { q.open(item.key, item.data) }
+/// The best result for Enter in the search field.
+pub fn Quark.best_match(_q: Quark) -> Option<Item> { .None }
+/// Match quality of `query` against a label, 0 to 1, shared by every search source.
+pub fn Quark.match_score(_q: Quark, _query: str, _label: str) -> f32 { 0.0 }

@@ -11,3 +11,9 @@ pub fn Quark.local_load(mut q: Quark) { q.local.stub = false }
 pub fn Quark.local_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.local.stub = false }
 pub fn Quark.local_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.local.stub = false }
 pub fn Quark.local_query(mut q: Quark, _text: str) { q.local.stub = false }
+/// This feature's part of the search page: a card per kind it has in `q.results`, nothing if there is none.
+pub fn Quark.local_results(_q: Quark, mut _v: ui.View<Msg>) {}
+/// Pop-ups, sheets and dialogs, drawn over everything else.
+pub fn Quark.local_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
+/// Closes this feature's topmost overlay or inner screen; false if there was none.
+pub fn Quark.local_back(mut _q: Quark) -> bool { false }

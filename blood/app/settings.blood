@@ -11,3 +11,11 @@ pub fn Quark.settings_load(mut q: Quark) { q.settings.stub = false }
 pub fn Quark.settings_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.settings.stub = false }
 pub fn Quark.settings_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.settings.stub = false }
 pub fn Quark.settings_edited(mut q: Quark, _name: str) { q.settings.stub = false }
+/// Pop-ups, sheets and dialogs, drawn over everything else.
+pub fn Quark.settings_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
+/// Closes this feature's topmost overlay or inner screen; false if there was none.
+pub fn Quark.settings_back(mut _q: Quark) -> bool { false }
+/// The settings page and the screen it is on.
+pub fn Quark.settings_draw(_q: Quark, mut _v: ui.View<Msg>) {}
+/// Opens one screen directly, by the old app's route name without "settings/": "icons", "about". "" is the main list.
+pub fn Quark.settings_open(mut q: Quark, _screen: str) { q.go(.Settings) }

@@ -1,5 +1,6 @@
 #!/bin/sh
 # Builds build/quark.apk, signed with the local debug key unless KEYSTORE and KEYSTORE_PASS are set.
+# APP_ID=dev.arka.quark.x builds a copy that installs beside the others.
 set -e
 cd "$(dirname "$0")"
 SDK=${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}
@@ -12,10 +13,10 @@ mkdir -p "$W/apk/lib/arm64-v8a" "$W/classes"
 blood build shell.main --emit cdylib --target android-arm64 -o "$W/apk/lib/arm64-v8a/libquark.so" & native=$!
 javac -source 17 -target 17 -Xlint:-options,-deprecation -nowarn -cp "$JAR" -d "$W/classes" $(find shell/java -name '*.java')
 "$BT/d8" --release --min-api 28 --lib "$JAR" --output "$W/apk" $(find "$W/classes" -name '*.class')
-python3 scripts/pack_strings.py ../core/i18n/src/main/res "$W/assets/strings"
-cp -R shell/assets/. "$W/assets/"
+python3 scripts/pack_strings.py ../core/i18n/src/main/res "$W/assets/strings" shell/assets/strings-extra
+cp -R shell/assets/fonts "$W/assets/"
 "$BT/aapt2" compile --dir shell/res -o "$W/res.zip"
-"$BT/aapt2" link -o "$W/raw.apk" -I "$JAR" --manifest shell/AndroidManifest.xml --min-sdk-version 28 --target-sdk-version 37 --version-code "${VERSION_CODE:-1}" -A "$W/assets" "$W/res.zip"
+"$BT/aapt2" link -o "$W/raw.apk" -I "$JAR" --manifest shell/AndroidManifest.xml --min-sdk-version 28 --target-sdk-version 37 --version-code "${VERSION_CODE:-1}" ${APP_ID:+--rename-manifest-package "$APP_ID" --rename-resources-package "$APP_ID"} -A "$W/assets" "$W/res.zip"
 wait $native
 export KEYSTORE_PASS=${KEYSTORE_PASS:-android}
 

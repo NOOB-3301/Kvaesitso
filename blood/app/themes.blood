@@ -11,3 +11,7 @@ pub fn Quark.themes_load(mut q: Quark) { q.themes.stub = false }
 /// Works out `q.theme` from the settings and the phone's palette.
 pub fn Quark.themes_apply(mut q: Quark) { q.theme.dark = q.system.dark }
 pub fn Quark.themes_edited(mut q: Quark, _name: str) { q.themes.stub = false }
+/// Pop-ups, sheets and dialogs, drawn over everything else.
+pub fn Quark.themes_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
+/// Closes this feature's topmost overlay or inner screen; false if there was none.
+pub fn Quark.themes_back(mut _q: Quark) -> bool { false }

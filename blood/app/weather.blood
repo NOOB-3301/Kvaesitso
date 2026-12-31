@@ -10,3 +10,5 @@ pub fn Quark.weather_on(mut q: Quark, move m: WeatherMsg, mut _cmds: ui.Cmds<Msg
 pub fn Quark.weather_load(mut q: Quark) { q.weather.stub = false }
 pub fn Quark.weather_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.weather.stub = false }
 pub fn Quark.weather_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.weather.stub = false }
+/// The weather widget's content; also linked from the clock.
+pub fn Quark.weather_draw(_q: Quark, mut _v: ui.View<Msg>) {}

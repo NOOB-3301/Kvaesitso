@@ -10,3 +10,13 @@ pub fn Quark.widgets_on(mut q: Quark, move m: WidgetsMsg, mut _cmds: ui.Cmds<Msg
 pub fn Quark.widgets_load(mut q: Quark) { q.widgets.stub = false }
 pub fn Quark.widgets_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.widgets.stub = false }
 pub fn Quark.widgets_edited(mut q: Quark, _name: str) { q.widgets.stub = false }
+/// Pop-ups, sheets and dialogs, drawn over everything else.
+pub fn Quark.widgets_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
+/// Closes this feature's topmost overlay or inner screen; false if there was none.
+pub fn Quark.widgets_back(mut _q: Quark) -> bool { false }
+/// The clock at the home page, `h` points high.
+pub fn Quark.clock_draw(_q: Quark, mut _v: ui.View<Msg>, _h: f32) {}
+/// One page of widgets, inside the scaffold's scroll view.
+pub fn Quark.widgets_draw(_q: Quark, mut _v: ui.View<Msg>, _page: u64) {}
+/// After every drawn frame: tells Java where hosted widgets are.
+pub fn Quark.widgets_shown(mut _q: Quark, _w: ui.Scene<Msg>) {}

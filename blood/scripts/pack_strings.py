@@ -5,6 +5,7 @@ import pathlib, re, sys
 import xml.etree.ElementTree as ET
 
 src, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+extra = pathlib.Path(sys.argv[3])
 
 
 def plain(e):
@@ -29,6 +30,8 @@ for d in sorted(src.glob("values*")):
                 rows.update({f"{name}#{i.get('quantity')}": plain(i) for i in e})
             elif e.tag == "string-array":
                 rows.update({f"{name}#{n}": plain(i) for n, i in enumerate(e)})
+    lang = d.name[7:].replace("-r", "-") or "en"
+    if (extra / lang).exists():
+        rows.update(l.split("=", 1) for l in (extra / lang).read_text("utf-8").splitlines() if "=" in l)
     if rows:
-        lang = d.name[7:].replace("-r", "-") or "en"
         (out / lang).write_text("".join(f"{k}\0{v}\0" for k, v in rows.items()), "utf-8")
