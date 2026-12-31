@@ -118,10 +118,10 @@ pub fn Quark.sheet(q: Quark, mut v: ui.View<Msg>, key: str, title: str, move clo
         v.rect("scrim", ui.Box { style: scrim, ..ui.Box.fill() })
         v.on_click(close.clone())
         v.describe_label(q.t("close"))
-        v.col("foot", ui.Box { h: .Fill, justify: .End, align: .Center }) { mut v =>
+        v.col("foot", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: q.keyboard } }) { mut v =>
             let style = v.style(ui.Style { bg: .Some(color(t.surface_container_low, 1.0)), radii: .Some(ui.CornerRadii { tl: t.shape_xl, tr: t.shape_xl, br: 0.0, bl: 0.0 }), clip_children: true, enter_dy: 48.0, fade_enter: true })
             v.scroll("sheet", ui.Box { max_w: 640.0, max_h: std.num.max(q.height - q.edges.top - q.edges.bottom - 24.0, 200.0), style }) { mut v =>
-                v.col("in", ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 24.0 + q.edges.bottom } }) { mut v =>
+                v.col("in", ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 24.0 + std.num.max(q.edges.bottom - q.keyboard, 0.0) } }) { mut v =>
                     v.row("grip", ui.Box { justify: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
                         let g = v.style(ui.Style { bg: .Some(color(t.outline_variant, 1.0)), radius: 2.0 })
                         v.rect("g", ui.Box { style: g, ..ui.Box.fixed(32.0, 4.0) })

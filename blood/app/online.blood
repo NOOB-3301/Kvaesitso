@@ -307,18 +307,31 @@ fn song_key(s: Tune) -> str {
     "${s.rank}|${std.text.lower(title.trim())}|${std.text.lower(s.artist.split(",")[0].split("&")[0].trim())}"
 }
 
-/// Songs, then albums, then artists, six at most. The catalogues guess, so every word typed must be there.
+/// iTunes also finds songs by a line of their lyrics, but answers any other sentence with unrelated songs. A real
+/// line brings the same song several times, or one whose title is in the line.
+fn sung(all: [Tune], s: Tune, line: str) -> bool {
+    if s.rank != 0 || line.split(" ").len() < 4 { return false }
+    let key = song_key(s)
+    let title = key.split("|")[1]
+    if title.contains(" ") && line.contains(title) { return true }
+    let times: u64 = 0
+    for o in all { if song_key(o) == key { times += 1 } }
+    times > 1
+}
+
+/// Songs, then albums, then artists, six at most. The catalogues guess, so every word typed must be there, or the text is lyrics.
 fn merge_songs(all: [Tune], text: str) -> Vec<Tune> {
-    let words = std.text.lower(text).split(" ")
+    let line = std.text.lower(text)
+    let words = line.split(" ")
     let seen: Set<str> = Set.new()
     let out: Vec<Tune> = []
     for rank in 0..3u64 {
         for s in all {
             if s.rank != rank || s.title.trim().is_empty() || out.len() == 6 { continue }
-            let hay = std.text.lower("${s.title} ${s.artist}")
+            let hay = std.text.lower("${s.title} ${s.artist} ${s.album}")
             let whole = true
             for w in words { if !hay.contains(w) { whole = false } }
-            if whole && seen.insert(song_key(s)) { out.push(s.clone()) }
+            if (whole || sung(all, s, line)) && seen.insert(song_key(s)) { out.push(s.clone()) }
         }
     }
     out
@@ -449,6 +462,10 @@ test "music is merged: duplicates once, songs first, guesses dropped" {
     let m = merge_songs([sample_tune(1, "Discovery", "Daft Punk"), sample_tune(0, "Get Lucky", "Daft Punk, Pharrell"), sample_tune(0, "Get Lucky (Radio Edit)", "daft punk"), sample_tune(2, "Kariya", "Kariya")], "daft")
     assert m.len() == 2 && m[0].title == "Get Lucky" && m[1].title == "Discovery"
     assert merge_songs([sample_tune(0, "Kesariya", "Arijit Singh"), sample_tune(2, "Kariya", "Kariya")], "arijit kes").len() == 1
+    let queen = sample_tune(0, "Bohemian Rhapsody", "Queen")
+    assert merge_songs([queen.clone(), sample_tune(0, "Bohemian Rhapsody", "Panic! At the Disco"), queen.clone()], "is this the real life").len() == 1
+    assert merge_songs([sample_tune(0, "Shape of You", "Ed Sheeran")], "I'm in love with the shape of you").len() == 1
+    assert merge_songs([sample_tune(0, "Paper Planes", "M.I.A."), sample_tune(0, "Taste", "Sabrina Carpenter")], "how to cook rice in a pan").is_empty()
     let read = read_songs("{\"data\":[{\"title\":\"T\",\"artist\":{\"name\":\"A\"},\"album\":{\"title\":\"B\",\"cover_medium\":\"https:\\/\\/c\"}}]}", "track")
     assert read[0].art == "https://c" && song_item(read[0]).sub == "Song · A · B"
 }

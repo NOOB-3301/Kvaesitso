@@ -1,0 +1,144 @@
+/// Ask Claude: sends the typed text to the Claude API and shows the answer in a sheet over the search.
+namespace quark
+
+pub struct Claude {
+    /// The user's API key, kept in Quark's private files only.
+    key: str = ""
+    /// The question the sheet is about; the sheet is closed while it is empty.
+    question: str = ""
+    state: ClaudeState = .NeedsKey
+}
+
+enum ClaudeState { NeedsKey, Waiting, Answer(str), Failed(str) }
+
+@derive(Eq)
+pub enum ClaudeMsg { SaveKey, ChangeKey, Retry, Close }
+
+const CLAUDE_URL: str = "https://api.anthropic.com/v1/messages"
+const CLAUDE_TAG: str = "tools:claude"
+const CLAUDE_FILE: str = "claude.txt"
+const CLAUDE_FIELD: str = "tools:claude"
+const CLAUDE_SYSTEM: str = "You answer questions typed into the search bar of a phone's home screen. Lead with the answer and keep it short. Write plain text without Markdown, because it is shown as is. You cannot look things up, so say so when an answer depends on current information."
+
+pub fn Quark.claude_load(mut q: Quark) {
+    // Restoring a backup loads again without this file, and must not lose the key.
+    if q.files.lookup(CLAUDE_FILE) is .Some(key) { q.tools.claude.key = key.trim() }
+}
+
+pub fn Quark.claude_ask(mut q: Quark, question: str) {
+    q.tools.claude.question = question.clone()
+    if q.tools.claude.key.is_empty() { q.claude_wants_key(); return }
+    q.tools.claude.state = .Waiting
+    q.focus("")
+    q.http(CLAUDE_TAG, "POST", CLAUDE_URL, claude_headers(q.tools.claude.key), claude_body(question))
+}
+
+fn Quark.claude_wants_key(mut q: Quark) {
+    q.tools.claude.state = .NeedsKey
+    q.set_field(CLAUDE_FIELD, ui.android.Editor { keyboard: .Password, height: 48.0, size: 16.0 })
+    q.focus("")
+}
+
+fn claude_headers(key: str) -> str { "content-type: application/json\nanthropic-version: 2026-10-21\nanthropic-beta: server-side-fallback-2026-07-01\nx-api-key: $key" }
+
+fn claude_body(question: str) -> str {
+    "{\"model\":\"claude-opus-5-6\",\"max_tokens\":16000,\"output_config\":{\"effort\":\"low\"},\"fallbacks\":\"default\",\"system\":${json_quote(CLAUDE_SYSTEM)},\"messages\":[{\"role\":\"user\",\"content\":${json_quote(question)}}]}"
+}
+
+pub fn Quark.claude_on(mut q: Quark, m: ClaudeMsg) {
+    match m {
+        .SaveKey => {
+            // A line break inside would end the header.
+            let key = q.typed(CLAUDE_FIELD).trim()
+            if key.is_empty() || key.contains("\n") || key.contains(" ") { return }
+            q.tools.claude.key = key.clone()
+            q.save(CLAUDE_FILE, key)
+            q.type_in(CLAUDE_FIELD, "")
+            q.claude_ask(q.tools.claude.question.clone())
+        }
+        .ChangeKey => q.claude_wants_key()
+        .Retry => q.claude_ask(q.tools.claude.question.clone())
+        .Close => { let _ = q.claude_back() }
+    }
+}
+
+pub fn Quark.claude_http(mut q: Quark, status: u32, body: Vec<u8>) {
+    let text = std.text.from_utf8_lossy(body)
+    q.tools.claude.state = if status == 200 {
+        let answer = read_claude(text)
+        if json_text(json_get(text, "stop_reason")) == "refusal" { .Failed(q.t("claude_refused")) }
+        else if answer.is_empty() { .Failed(q.t("claude_no_answer")) }
+        else { .Answer(answer) }
+    } else if status == 0 { .Failed(q.t("claude_offline")) }
+    else if status == 401 { .Failed(q.t("claude_bad_key")) }
+    else { let why = json_text(json_at(text, "error/message")); .Failed(if why.is_empty() { q.t("claude_no_answer") } else { why }) }
+}
+
+/// The text of an answer; its other blocks are the model's thinking.
+fn read_claude(text: str) -> str {
+    let out = ""
+    for b in json_elements(json_get(text, "content")) { if json_text(json_get(b, "type")) == "text" { out.push(json_text(json_get(b, "text"))) } }
+    out.trim()
+}
+
+pub fn Quark.claude_overlay(q: Quark, mut v: ui.View<Msg>) {
+    if q.tools.claude.question.is_empty() { return }
+    let t = q.theme
+    q.sheet(mut v, "claude", q.t("claude_ask"), .Tools(.Claude(.Close))) { mut v =>
+        v.col("c", ui.Box { gap: 12.0, pad: ui.Insets.xy(24.0, 4.0) }) { mut v =>
+            words(mut v, "q", q.tools.claude.question, .Label, t.secondary)
+            match q.tools.claude.state {
+                .NeedsKey => {
+                    words(mut v, "why", q.t("claude_key_needed"), .Body, t.on_surface_variant)
+                    q.input(mut v, CLAUDE_FIELD, q.t("claude_key"))
+                    v.row("b", ui.Box { justify: .End }) { mut v => q.button(mut v, "save", q.t("claude_key_save"), .Filled, .Tools(.Claude(.SaveKey))) }
+                }
+                .Waiting => words(mut v, "wait", q.t("claude_waiting"), .Body, t.on_surface_variant)
+                .Answer(text) => {
+                    words(mut v, "a", text, .Body, t.on_surface)
+                    v.row("b", ui.Box { justify: .End }) { mut v => q.button(mut v, "copy", q.t("claude_copy"), .Text, .Tools(.Copy(text.clone()))) }
+                }
+                .Failed(why) => {
+                    words(mut v, "e", why, .Body, t.on_surface)
+                    v.row("b", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+                        q.button(mut v, "key", q.t("claude_key_change"), .Text, .Tools(.Claude(.ChangeKey)))
+                        q.button(mut v, "again", q.t("claude_retry"), .Tonal, .Tools(.Claude(.Retry)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Closes the sheet and drops an answer still on its way; false if it was closed.
+pub fn Quark.claude_back(mut q: Quark) -> bool {
+    if q.tools.claude.question.is_empty() { return false }
+    q.tools.claude.question = ""
+    q.http_later(0, CLAUDE_TAG, "")
+    if q.fields.contains(CLAUDE_FIELD) { q.type_in(CLAUDE_FIELD, "") }
+    q.focus("")
+    true
+}
+
+fn claude_reply(mut q: Quark, status: u32, body: str) { let b = std.bytes.Bytes.new(); b.push_str(body); q.claude_http(status, std.bytes.Bytes.into_vec(move b)) }
+
+test "a question waits for a key, then is sent and answered in the sheet" {
+    let q = Quark {}
+    q.claude_ask("say \"hi\"\nnow")
+    assert q.tools.claude.state is .NeedsKey && q.out.is_empty()
+    q.type_in(CLAUDE_FIELD, " key-1 ")
+    q.claude_on(.SaveKey)
+    assert q.tools.claude.state is .Waiting && q.typed(CLAUDE_FIELD) == ""
+    assert q.out.len() == 2 && q.out[0].code == OUT_SAVE && q.out[1].code == OUT_HTTP
+    assert json_text(json_at(claude_body("say \"hi\"\nnow"), "messages/0/content")) == "say \"hi\"\nnow"
+    claude_reply(mut q, 200, "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"\"},{\"type\":\"text\",\"text\":\"Hi\\nthere\"}],\"stop_reason\":\"end_turn\"}")
+    if q.tools.claude.state is .Answer(a) { assert a == "Hi\nthere" } else { assert false }
+    claude_reply(mut q, 200, "{\"content\":[],\"stop_reason\":\"refusal\"}")
+    if q.tools.claude.state is .Failed(w) { assert w == "claude_refused" } else { assert false }
+    claude_reply(mut q, 429, "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Slow down\"}}")
+    if q.tools.claude.state is .Failed(w) { assert w == "Slow down" } else { assert false }
+    // Restoring a backup loads without the key's file.
+    q.claude_load()
+    assert q.tools.claude.key == "key-1"
+    assert q.tools_back() && !q.tools_back()
+}

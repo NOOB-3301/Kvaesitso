@@ -195,6 +195,12 @@ pub fn Quark.item_find(q: Quark, key: str) -> Option<Item> {
     .None
 }
 fn Quark.app_of(q: Quark, key: str) -> Option<App> { if q.items.index.lookup(key) is .Some(i) { .Some(q.items.apps[i].clone()) } else { .None } }
+/// An app in the private space while that is locked: nothing may show that it is there.
+fn Quark.concealed(q: Quark, a: App) -> bool {
+    if a.profile != 2 { return false }
+    for p in q.items.profiles { if p.kind == 2 && p.locked { return true } }
+    false
+}
 pub fn Quark.hidden_level(q: Quark, key: str) -> i64 { if q.items.records.get_view(key) is .Some(r) { r.hidden } else { 0 } }
 /// Hidden from every list and search.
 pub fn Quark.is_hidden(q: Quark, key: str) -> bool { q.hidden_level(key) >= 2 && !q.filter_on("hiddenItems") }
@@ -232,6 +238,7 @@ pub fn Quark.items_query(mut q: Quark, text: str) {
     let f = fold(text)
     let apps: Vec<Item> = []
     for a in q.items.apps {
+        if q.concealed(a) { continue }
         let s = std.num.max(match_folded(f, a.norm), match_folded(f, a.latin))
         if q.items.labels.get_view(a.item.key) is .Some(l) { s = std.num.max(s, match_text(text, l)) }
         for t in q.items.tags.keys_view() {
@@ -336,7 +343,11 @@ pub fn Quark.favorites(q: Quark, frequent: bool, limit: u64) -> Vec<Item> {
     for key in q.items.records.keys_view() {
         if q.items.records.get_view(key) is .Some(r) {
             if r.pin == 0 && (!frequent || r.launches == 0 || r.hidden > 0) { continue }
-            if r.item.kind == .App && !q.items.index.contains(key) { continue }
+            if r.item.kind == .App {
+                let Option.Some(a) = q.app_of(key) else { continue }
+                // Apps in the private space are never suggested, only pinned.
+                if q.concealed(a) || a.profile == 2 && r.pin == 0 { continue }
+            }
             if r.item.kind == .Tag || q.items.gone.contains(key) { continue }
             // From an old backup, and Android has not named it yet.
             if r.item.kind == .Shortcut && r.item.label.is_empty() { continue }
@@ -359,7 +370,7 @@ pub fn Quark.favorites(q: Quark, frequent: bool, limit: u64) -> Vec<Item> {
 
 pub fn Quark.tag_items(q: Quark, tag: str) -> Vec<Item> {
     let out: Vec<Item> = []
-    for key in q.items.tags.lookup(tag) ?? [] { if q.item_find(key) is .Some(i) { out.push(i) } }
+    for key in q.items.tags.lookup(tag) ?? [] { if q.app_of(key) is .Some(a) { if q.concealed(a) { continue } }; if q.item_find(key) is .Some(i) { out.push(i) } }
     out
 }
 
@@ -636,7 +647,7 @@ pub fn Quark.items_results(q: Quark, mut v: ui.View<Msg>) {
     let (apps, hidden): (Vec<Item>, Vec<Item>) = ([], [])
     let split = q.prefs.flag("separateWorkProfile") && q.items.profiles.len() > 1
     for a in q.items.apps {
-        if split && a.profile != q.items.tab { continue }
+        if split && a.profile != q.items.tab || q.concealed(a) { continue }
         if q.hidden_level(a.item.key) > 0 && !q.filter_on("hiddenItems") { hidden.push(a.item.clone()) } else { apps.push(a.item.clone()) }
     }
     q.card(mut v, "apps") { mut v =>
@@ -744,7 +755,7 @@ pub fn Quark.items_overlay(q: Quark, mut v: ui.View<Msg>) {
             if !tag.is_empty() {
                 q.heading(mut v, "h", q.t("tag_select_items"))
                 let keys = q.items.tags.lookup(tag) ?? []
-                for a in q.items.apps { q.check_row(mut v, a.item.key, a.item, keys.contains(a.item.key), .Items(.Tagged { key: a.item.key.clone(), tag: tag.clone() })) }
+                for a in q.items.apps { if q.concealed(a) { continue }; q.check_row(mut v, a.item.key, a.item, keys.contains(a.item.key), .Items(.Tagged { key: a.item.key.clone(), tag: tag.clone() })) }
             }
         }
     }
@@ -824,6 +835,15 @@ test "launches raise an item and rows survive a save" {
     q.pin(a)
     assert q.favorites(true, 0)[0].label == "Alpha"
     assert q.favorites(true, 0).len() == 2
+    // Beta moves to the private space.
+    q.items.apps[1] = App { profile: 2, ..q.items.apps[1].clone() }
+    q.items.profiles = [Profile { kind: 0, locked: false }, Profile { kind: 2, locked: false }]
+    assert q.favorites(true, 0).len() == 1
+    q.pin(b)
+    assert q.favorites(true, 0).len() == 2
+    q.items.profiles = [Profile { kind: 0, locked: false }, Profile { kind: 2, locked: true }]
+    q.items_query("beta")
+    assert q.favorites(true, 0).len() == 1 && (q.results.lookup("apps") ?? []).is_empty()
     q.reorder("app://a:A", false)
     q.out.clear()
     q.items_save()

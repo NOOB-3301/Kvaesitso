@@ -28,6 +28,7 @@ pub struct Tools {
     conversion: Option<Conversion> = .None
     show_all: bool = false
     disclaimer: bool = false
+    pub claude: Claude = Claude {}
     pub actions: Vec<Action> = []
     /// The user's quick actions, as saved.
     pub rows: Vec<str> = []
@@ -37,7 +38,7 @@ pub struct Tools {
 }
 
 @derive(Eq)
-pub enum ToolsMsg { Run(u64), Copy(str), ShowAll, Disclaimer, Filter(str) }
+pub enum ToolsMsg { Run(u64), Copy(str), ShowAll, Disclaimer, Filter(str), Claude(ClaudeMsg) }
 
 const FACTS: u32 = 500
 const MONEY: u32 = 501
@@ -58,6 +59,7 @@ pub fn Quark.tools_on(mut q: Quark, move m: ToolsMsg, mut _cmds: ui.Cmds<Msg>) {
         .Copy(text) => q.to_clipboard(text)
         .ShowAll => q.tools.show_all = true
         .Disclaimer => q.tools.disclaimer = !q.tools.disclaimer
+        .Claude(c) => q.claude_on(c)
         .Filter(name) => { q.tools.toggle(name); if !q.typed("query").is_empty() { q.search() } }
     }
 }
@@ -69,6 +71,7 @@ pub fn Quark.share_text(mut q: Quark, text: str) { let b = std.bytes.Bytes.new()
 pub fn Quark.to_clipboard(mut q: Quark, text: str) { let b = std.bytes.Bytes.new(); put_text(mut b, text); q.call(COPY, move b) }
 
 pub fn Quark.tools_load(mut q: Quark) {
+    q.claude_load()
     q.tools.rows = []
     if q.files.lookup("searchactions.json") is .Some(text) { q.tools.rows = json_elements(text) }
     else { for t in ["call", "message", "email", "contact", "alarm", "timer", "calendar", "website", "websearch"] { q.tools.rows.push("{\"type\":\"$t\"}") } }
@@ -103,7 +106,8 @@ fn Quark.refresh_rates(mut q: Quark) {
     q.http("tools:rates", "GET", RATES_URL, "", "")
 }
 
-pub fn Quark.tools_http(mut q: Quark, _tag: str, status: u32, body: Vec<u8>) {
+pub fn Quark.tools_http(mut q: Quark, tag: str, status: u32, body: Vec<u8>) {
+    if tag == CLAUDE_TAG { q.claude_http(status, body); return }
     if status != 200 { return }
     let xml = std.text.from_utf8(body) catch { std.Malformed => return }
     let (date, rates) = read_rates(xml)
@@ -325,6 +329,8 @@ fn Quark.actions_for(q: Quark, text: str, f: Facts) -> Vec<Action> {
             _ => {}
         }
     }
+    // Not one of the saved rows, so it is there after restoring an old backup too.
+    out.push(Action { kind: "claude", label: q.t("claude_ask"), icon: "auto_awesome_24dp", data: text.clone() })
     out
 }
 
@@ -353,6 +359,7 @@ fn Quark.run_action(mut q: Quark, ix: u64) {
         "calendar" => q.intent("android.intent.action.INSERT", "content://com.android.calendar/events", a.data)
         "website" | "url" => q.intent("android.intent.action.VIEW", a.data, "")
         "websearch" => q.intent("android.intent.action.WEB_SEARCH", "", "query=s:${a.data}")
+        "claude" => q.claude_ask(a.data)
         "private_space" => q.lock_profile(2, a.data == "1")
         _ => { let b = std.bytes.Bytes.new(); put_text(mut b, a.kind); put_text(mut b, a.data); put_text(mut b, a.more); q.call(RUN, move b) }
     }
@@ -520,6 +527,7 @@ fn Quark.conversion_draw(q: Quark, mut v: ui.View<Msg>, c: Conversion) {
 
 /// Pop-ups, sheets and dialogs, drawn over everything else.
 pub fn Quark.tools_overlay(q: Quark, mut v: ui.View<Msg>) {
+    q.claude_overlay(mut v)
     if !q.tools.disclaimer { return }
     q.dialog(mut v, "rates", q.t("disclaimer"), .Tools(.Disclaimer)) { mut v =>
         words(mut v, "t", q.tf("disclaimer_currency_converter", [q.tools.date.clone()]), .Body, q.theme.on_surface_variant)
@@ -529,6 +537,7 @@ pub fn Quark.tools_overlay(q: Quark, mut v: ui.View<Msg>) {
 
 /// Closes this feature's topmost overlay or inner screen; false if there was none.
 pub fn Quark.tools_back(mut q: Quark) -> bool {
+    if q.claude_back() { return true }
     if q.tools.disclaimer { q.tools.disclaimer = false; return true }
     if q.scaffold.show_filters { q.scaffold.show_filters = false; return true }
     false
@@ -611,11 +620,11 @@ test "typed text gets the actions it fits" {
     q.prefs = Prefs.new()
     q.tools_load()
     for u in [("second", "s"), ("minute", "min"), ("hour", "h"), ("day", "d")] { q.strings.insert("unit_${u.0}_symbol", u.1.clone()) }
-    assert kinds(q, "555 123", Facts { phone: true }) == "call message contact websearch"
-    assert kinds(q, "a@b.de", Facts { email: true }) == "email contact websearch"
-    assert kinds(q, "5 min", Facts {}) == "timer websearch"
-    assert kinds(q, "30 d", Facts {}) == "calendar websearch"
-    assert kinds(q, "12:30", Facts { minutes: .Some(750) }) == "alarm websearch"
+    assert kinds(q, "555 123", Facts { phone: true }) == "call message contact websearch claude"
+    assert kinds(q, "a@b.de", Facts { email: true }) == "email contact websearch claude"
+    assert kinds(q, "5 min", Facts {}) == "timer websearch claude"
+    assert kinds(q, "30 d", Facts {}) == "calendar websearch claude"
+    assert kinds(q, "12:30", Facts { minutes: .Some(750) }) == "alarm websearch claude"
     q.tools.rows = ["{\"type\":\"url\",\"label\":\"W\",\"data\":\"https://x.y/?q=$${1}\",\"options\":\"{\\\"encoding\\\":1}\"}"]
     assert q.actions_for("a b&\u{E4}", Facts {})[0].data == "https://x.y/?q=a+b%26%C3%A4"
 }

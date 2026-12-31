@@ -249,7 +249,8 @@ final class Core extends Feature {
                     int colon = h.indexOf(':');
                     if (colon > 0) c.setRequestProperty(h.substring(0, colon).trim(), h.substring(colon + 1).trim());
                 }
-                if (body.length > 0) { c.setDoOutput(true); c.getOutputStream().write(body); }
+                // Claude thinks before it answers.
+                if (body.length > 0) { c.setReadTimeout(120_000); c.setDoOutput(true); c.getOutputStream().write(body); }
                 try {
                     int s = c.getResponseCode();
                     InputStream in = s >= 400 ? c.getErrorStream() : c.getInputStream();
