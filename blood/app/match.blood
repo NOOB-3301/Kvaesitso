@@ -1,0 +1,125 @@
+/// How well a query matches a label. Same bands as the old app: 0.95 to 1 tight match, 0.9 to 0.95 scattered
+/// letters in order, 0.8 to 0.9 a likely typo, 0 no match.
+namespace quark
+
+/// Lower case without accents, one code point per letter.
+pub fn fold(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let low = std.text.lower(s)
+    for c in low.chars() {
+        let u: u32 = c
+        if u < 0xE0u32 { out.push(u); continue }
+        let plain: str = if u <= 0xFFu32 { "aaaaaaaceeeeiiiidnooooo/ouuuuypy" } else { "" }
+        if !plain.is_empty() {
+            let ix = (u - 0xE0u32).to_u64()
+            out.push(if ix < plain.len() { plain.byte(ix).to_u32() } else { u })
+            continue
+        }
+        // Combining marks, and the letters of Latin Extended-A by their base letter.
+        if u >= 0x300u32 && u < 0x370u32 { continue }
+        if u >= 0x100u32 && u < 0x180u32 {
+            let base = "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs"
+            let ix = (u - 0x100u32).to_u64()
+            out.push(if ix < base.len() { base.byte(ix).to_u32() } else { u })
+            continue
+        }
+        out.push(u)
+    }
+    out
+}
+
+fn class_of(c: u32) -> u32 {
+    if c == 32u32 || c == 9u32 || c == 10u32 || c == 0xA0u32 { 0 }
+    else if c >= 48u32 && c <= 57u32 { 2 }
+    else if (c >= 97u32 && c <= 122u32) || c >= 0xC0u32 { 3 }
+    else { 1 }
+}
+
+fn raw_score(q: [u32], t: [u32]) -> Option<i64> {
+    if q.len() == 0 || q.len() > t.len() { return .None }
+    let (qi, end): (u64, u64) = (0, 0)
+    for i in 0..t.len() {
+        if t[i] == q[qi] { qi += 1; if qi == q.len() { end = i + 1; break } }
+    }
+    if end == 0 { return .None }
+    let start = end
+    while qi > 0 { start -= 1; if t[start] == q[qi - 1] { qi -= 1 } }
+    let (score, first): (i64, i64) = (0, 0)
+    let (gap, run) = (false, false)
+    let prev = if start > 0 { class_of(t[start - 1]) } else { 0 }
+    for i in start..end {
+        let now = class_of(t[i])
+        if qi < q.len() && t[i] == q[qi] {
+            qi += 1
+            let bonus: i64 = if (prev == 0 && now != 0) || (prev == 1 && now != 1) { 8 } else if prev != 2 && now == 2 { 7 } else if now < 2 { 8 } else { 0 }
+            if !run { first = bonus } else {
+                if bonus >= 8 && bonus > first { first = bonus }
+                bonus = std.num.max(std.num.max(bonus, first), 4)
+            }
+            score += 16 + if qi == 1 { bonus * 2 } else { bonus }
+            gap = false
+            run = true
+        } else {
+            score -= if gap { 1 } else { 3 }
+            gap = true
+            run = false
+            first = 0
+        }
+        prev = now
+    }
+    .Some(score)
+}
+
+fn jaro_winkler(a: [u32], b: [u32]) -> f32 {
+    let (n, m) = (a.len(), b.len())
+    if n == 0 || m == 0 { return 0.0 }
+    let half = std.num.max(n, m) / 2
+    let reach = if half > 0 { half - 1 } else { 0 }
+    let (ua, ub) = (Vec.filled<bool>(n, false), Vec.filled<bool>(m, false))
+    let same: u64 = 0
+    for i in 0..n {
+        let from = if i > reach { i - reach } else { 0 }
+        for j in from..std.num.min(m, i + reach + 1) {
+            if !ub[j] && a[i] == b[j] { ua[i] = true; ub[j] = true; same += 1; break }
+        }
+    }
+    if same == 0 { return 0.0 }
+    let (j, swaps): (u64, u64) = (0, 0)
+    for i in 0..n {
+        if !ua[i] { continue }
+        while !ub[j] { j += 1 }
+        if a[i] != b[j] { swaps += 1 }
+        j += 1
+    }
+    let s = same.to_f32()
+    let jaro = (s / n.to_f32() + s / m.to_f32() + (s - (swaps / 2).to_f32()) / s) / 3.0
+    let lead: u64 = 0
+    while lead < 4 && lead < n && lead < m && a[lead] == b[lead] { lead += 1 }
+    if jaro > 0.7 { jaro + lead.to_f32() * 0.1 * (1.0 - jaro) } else { jaro }
+}
+
+/// `match_folded` for two plain texts.
+pub fn match_text(query: str, label: str) -> f32 { let (a, b) = (fold(query), fold(label)); match_folded(a, b) }
+
+pub fn match_folded(q: [u32], t: [u32]) -> f32 {
+    if q.len() == 0 { return 1.0 }
+    if raw_score(q, t) is .Some(raw) {
+        let best = raw_score(q, q) ?? 1
+        let s = std.num.clamp(raw.to_f32() / best.to_f32(), 0.0, 1.0)
+        return if s >= 0.5 { 0.95 + 0.05 * (s - 0.5) / 0.5 } else { 0.9 + 0.05 * s / 0.5 }
+    }
+    if q.len() < 3 { return 0.0 }
+    let sim = jaro_winkler(q, t)
+    if sim < 0.8 { 0.0 } else { 0.8 + 0.1 * (sim - 0.8) / 0.2 }
+}
+
+test "matches fall in the old app's bands" {
+    assert match_text("settings", "Settings") == 1.0
+    assert match_text("ytm", "YT Music") >= 0.9
+    assert match_text("cam", "Camera") >= 0.95
+    let typo = match_text("settimgs", "Settings")
+    assert typo >= 0.8 && typo < 0.9
+    assert match_text("xyz", "Camera") == 0.0
+    assert match_text("cafe", "Café") == 1.0
+    assert match_text("lodz", "Łódź") == 1.0
+}

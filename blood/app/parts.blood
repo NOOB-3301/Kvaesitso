@@ -103,3 +103,60 @@ pub fn Quark.switch_row(q: Quark, mut v: ui.View<Msg>, key: str, res: str, title
     v.describe_switch(on)
     v.describe_label(title)
 }
+
+/// A sheet from the bottom of the screen over a dimmed page. Tapping outside sends `close`.
+pub fn Quark.sheet(q: Quark, mut v: ui.View<Msg>, key: str, title: str, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let t = q.theme
+    let scrim = v.style(ui.Style { bg: .Some(color(0, 0.5)), fade_enter: true })
+    v.stack(key, ui.Box.fill()) { mut v =>
+        v.rect("scrim", ui.Box { style: scrim, ..ui.Box.fill() })
+        v.on_click(close.clone())
+        v.describe_label(q.t("close"))
+        v.col("foot", ui.Box { h: .Fill, justify: .End, align: .Center }) { mut v =>
+            let style = v.style(ui.Style { bg: .Some(color(t.surface_container_low, 1.0)), radii: .Some(ui.CornerRadii { tl: t.shape_xl, tr: t.shape_xl, br: 0.0, bl: 0.0 }), clip_children: true, enter_dy: 48.0, fade_enter: true })
+            v.scroll("sheet", ui.Box { max_w: 640.0, max_h: std.num.max(q.height - q.edges.top - q.edges.bottom - 24.0, 200.0), style }) { mut v =>
+                v.col("in", ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 24.0 + q.edges.bottom } }) { mut v =>
+                    v.row("grip", ui.Box { justify: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                        let g = v.style(ui.Style { bg: .Some(color(t.outline_variant, 1.0)), radius: 2.0 })
+                        v.rect("g", ui.Box { style: g, ..ui.Box.fixed(32.0, 4.0) })
+                    }
+                    if !title.is_empty() {
+                        v.row("title", ui.Box { pad: ui.Insets.xy(24.0, 8.0) }) { mut v => words(mut v, "t", title, .Title, t.on_surface); v.describe_heading() }
+                    }
+                    body(mut v)
+                }
+            }
+        }
+    }
+}
+
+/// A centered dialog with buttons drawn by `body`.
+pub fn Quark.dialog(q: Quark, mut v: ui.View<Msg>, key: str, title: str, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let t = q.theme
+    let scrim = v.style(ui.Style { bg: .Some(color(0, 0.5)), fade_enter: true })
+    v.stack(key, ui.Box.fill()) { mut v =>
+        v.rect("scrim", ui.Box { style: scrim, ..ui.Box.fill() })
+        v.on_click(close.clone())
+        v.describe_label(q.t("close"))
+        v.col("mid", ui.Box { h: .Fill, justify: .Center, align: .Center, pad: ui.Insets { left: 24.0, top: q.edges.top + 24.0, right: 24.0, bottom: q.edges.bottom + 24.0 } }) { mut v =>
+            let style = v.style(ui.Style { bg: .Some(color(t.surface_container_high, 1.0)), radius: t.shape_xl, clip_children: true, fade_enter: true })
+            v.scroll("box", ui.Box { max_w: 480.0, max_h: std.num.max(q.height - q.edges.top - q.edges.bottom - 48.0, 200.0), style }) { mut v =>
+                v.col("in", ui.Box { gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
+                    if !title.is_empty() { words(mut v, "t", title, .Title, t.on_surface); v.describe_heading() }
+                    body(mut v)
+                }
+            }
+        }
+    }
+}
+
+/// A one-line text field in the theme's colors.
+pub fn Quark.input(q: Quark, mut v: ui.View<Msg>, name: str, label: str) {
+    let t = q.theme
+    q.field(mut v, name, label, ui.Style { bg: .Some(color(t.surface_container_highest, 1.0)), color: .Some(color(t.on_surface, 1.0)), radius: t.shape_s, pad: ui.Insets.xy(16.0, 0.0) })
+}
+
+/// A small section heading.
+pub fn Quark.heading(q: Quark, mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 4.0 } }) { mut v => words(mut v, "t", text, .Label, q.theme.primary); v.describe_heading() }
+}

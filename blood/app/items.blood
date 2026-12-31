@@ -1,31 +1,768 @@
 /// Apps, shortcuts, favorites, tags, custom names and icons, badges; item grids, lists and pop-ups.
+///
+/// Saved as the old database's rows: `searchables.json` (key, type, searchable, launchCount, pinPosition, hidden,
+/// weight) and `customattrs.json` (key, type, value).
 namespace quark
 
-pub struct Items { stub: bool = false }
+pub struct App { pub item: Item, pub profile: u32, pub system: bool, pub suspended: bool, pub pkg: str, pub user: str, pub version: str, norm: Vec<u32>, latin: Vec<u32> }
+pub struct Record { pub item: Item, pub launches: i64 = 0, pub pin: i64 = 0, pub hidden: i64 = 0, pub weight: f64 = 0.0 }
+pub struct Profile { pub kind: u32, pub locked: bool }
 
-@derive(Eq)
-pub enum ItemsMsg { None }
+pub enum ItemSheet { None, Details(Item), Customize(Item), Icons(Item), Favorites, Hidden, Tag(str) }
 
-pub fn Quark.items_on(mut q: Quark, move m: ItemsMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.items.stub = true }
-pub fn Quark.items_load(mut q: Quark) { q.items.stub = false }
-pub fn Quark.items_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.items.stub = false }
-pub fn Quark.items_query(mut q: Quark, _text: str) { q.items.stub = false }
-pub fn Quark.items_edited(mut q: Quark, _name: str) { q.items.stub = false }
-/// This feature's part of the search page: a card per kind it has in `q.results`, nothing if there is none.
-pub fn Quark.items_results(_q: Quark, mut _v: ui.View<Msg>) {}
-/// Pop-ups, sheets and dialogs, drawn over everything else.
-pub fn Quark.items_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
-/// Closes this feature's topmost overlay or inner screen; false if there was none.
-pub fn Quark.items_back(mut _q: Quark) -> bool { false }
-/// Items as icons with labels, or as a list, following the grid settings.
-pub fn Quark.item_grid(_q: Quark, mut _v: ui.View<Msg>, _key: str, _items: [Item]) {}
-/// One item as a row: icon, label, `sub`; tap opens, long press shows details.
-pub fn Quark.item_row(_q: Quark, mut _v: ui.View<Msg>, _key: str, _item: Item) {}
-/// The favorites block with its tags; `rows` 0 means all. Used by the home dock, search page, clock and favorites widget.
-pub fn Quark.favorites_draw(_q: Quark, mut _v: ui.View<Msg>, _key: str, _rows: u64) {}
-/// Opens an item and counts the launch for the ranking.
-pub fn Quark.launch(mut q: Quark, item: Item) { q.open(item.key, item.data) }
-/// The best result for Enter in the search field.
-pub fn Quark.best_match(_q: Quark) -> Option<Item> { .None }
+pub struct Items {
+    pub apps: Vec<App> = []
+    index: Map<str, u64> = Map.new()
+    shortcuts: Vec<Item> = []
+    pub records: Map<str, Record> = Map.new()
+    labels: Map<str, str> = Map.new()
+    icons: Map<str, str> = Map.new()
+    pub tags: Map<str, Vec<str>> = Map.new()
+    /// Notification counts by package.
+    badges: Map<str, u64> = Map.new()
+    pub profiles: Vec<Profile> = []
+    tab: u32 = 0
+    tag: str = ""
+    sheet: ItemSheet = .None
+    /// Icon choices offered for the item being customized, in the saved format.
+    choices: Vec<str> = []
+    /// Installed icon packs: package, name.
+    pub packs: Vec<(str, str)> = []
+    /// Counts app updates, so changed icons load again.
+    revision: u64 = 0
+    pub show_hidden: bool = false
+    save_wanted: bool = false
+}
+
+pub enum ItemsMsg {
+    Tap(str), Hold(str), Close, Tab(u32), PickTag(str), ToggleHidden
+    Pin(Item), Unpin(Item), Move { key: str, up: bool }, Hide { item: Item, level: i64 }
+    Act { key: str, what: str }, Customize(Item), SaveCustom(Item), Icons(Item), SetIcon { item: Item, icon: str }
+    EditFavorites, ShowHidden, Lock { kind: u32, on: bool }, EditTag(str), DeleteTag(str), SaveTag(str), Tagged { key: str, tag: str }
+}
+
+// To Java
+const GET_APPS: u32 = 200
+const ACT: u32 = 202
+const LOCK: u32 = 204
+const GET_CHOICES: u32 = 206
+const PIN_SHORTCUT: u32 = 207
+// From Java
+const APPS: u32 = 200
+const SHORTCUTS: u32 = 201
+const BADGES: u32 = 202
+const PROFILES: u32 = 204
+const PACKS: u32 = 205
+const CHOICES: u32 = 206
+const PINNED: u32 = 207
+
+fn type_of_kind(k: Kind) -> str {
+    match k { .App => "app", .Shortcut => "shortcut", .Tag => "tag", _ => "" }
+}
+
+fn kind_of(domain: str) -> Kind {
+    match domain {
+        "app" => .App, "shortcut" | "legacyshortcut" => .Shortcut, "contact" => .Contact, "calendar" => .Event, "tasks.org" => .Event
+        "wikipedia" => .Article, "website" => .Website, "osm" => .Place, "tag" => .Tag, "settings" => .Setting, "spotify" => .Track
+        _ => .File
+    }
+}
+
+pub fn Quark.items_load(mut q: Quark) {
+    q.items.records = Map.new()
+    q.items.labels = Map.new()
+    q.items.icons = Map.new()
+    q.items.tags = Map.new()
+    for row in json_elements(q.files.lookup("searchables.json") ?? "[]") {
+        let key = json_text(json_get(row, "key"))
+        if key.is_empty() { continue }
+        let domain = json_text(json_get(row, "type"))
+        let data = json_text(json_get(row, "searchable"))
+        let label = json_text(json_get(row, "label"))
+        if label.is_empty() { label = json_text(json_get(data, "label")) }
+        if label.is_empty() { label = json_text(json_get(data, "title")) }
+        let item = Item { key: key.clone(), kind: kind_of(domain), domain, data, label, sub: json_text(json_get(row, "sub")), icon: json_text(json_get(row, "icon")) }
+        q.items.records.insert(move key, Record {
+            item: move item, launches: json_int(row, "launchCount"), pin: json_int(row, "pinPosition")
+            hidden: json_int(row, "hidden"), weight: std.num.parse_f64(json_get(row, "weight")) catch { std.Malformed => 0.0 }
+        })
+    }
+    for row in json_elements(q.files.lookup("customattrs.json") ?? "[]") {
+        let (key, value) = (json_text(json_get(row, "key")), json_text(json_get(row, "value")))
+        match json_text(json_get(row, "type")) {
+            "label" => q.items.labels.insert(move key, move value)
+            "icon" => q.items.icons.insert(move key, move value)
+            "tag" => { let all = q.items.tags.lookup(value) ?? []; if !all.contains(key) { all.push(move key) }; q.items.tags.insert(move value, move all) }
+            _ => {}
+        }
+    }
+    q.call(GET_APPS, std.bytes.Bytes.new())
+}
+
+pub fn json_int(s: str, name: str) -> i64 { std.num.parse_i64(json_get(s, name)) catch { std.Malformed => 0, std.Overflow => 0 } }
+
+pub fn Quark.items_save(mut q: Quark) {
+    let out = "["
+    for key in q.items.records.keys_view() {
+        if q.items.records.get_view(key) is .Some(r) {
+            if r.launches == 0 && r.pin == 0 && r.hidden == 0 && !q.items.labels.contains(key) && !q.items.icons.contains(key) && !q.tagged(key) { continue }
+            if out.len() > 1 { out.push(",") }
+            out.push("{\"key\":${json_quote(key)},\"type\":${json_quote(r.item.domain)},\"searchable\":${json_quote(r.item.data)},\"launchCount\":${r.launches},\"pinPosition\":${r.pin},\"hidden\":${r.hidden},\"weight\":${r.weight},\"label\":${json_quote(r.item.label)},\"sub\":${json_quote(r.item.sub)},\"icon\":${json_quote(r.item.icon)}}")
+        }
+    }
+    out.push("]")
+    q.save("searchables.json", out)
+    let attrs = "["
+    for key in q.items.labels.keys_view() { put_attr(mut attrs, key, "label", q.items.labels.lookup(key) ?? "") }
+    for key in q.items.icons.keys_view() { put_attr(mut attrs, key, "icon", q.items.icons.lookup(key) ?? "") }
+    for tag in q.items.tags.keys_view() { for key in q.items.tags.lookup(tag) ?? [] { put_attr(mut attrs, key, "tag", tag) } }
+    attrs.push("]")
+    q.save("customattrs.json", attrs)
+}
+
+fn put_attr(mut out: str, key: str, kind: str, value: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push("{\"key\":${json_quote(key)},\"type\":\"$kind\",\"value\":${json_quote(value)}}")
+}
+
+fn Quark.tagged(q: Quark, key: str) -> bool {
+    for tag in q.items.tags.keys_view() { if q.items.tags.get_view(tag) is .Some(all) { if all.contains(key) { return true } } }
+    false
+}
+
+/// The saved row of an item, made on first use.
+fn Quark.record(mut q: Quark, item: Item) -> Record {
+    let r = q.items.records.lookup(item.key) ?? Record { item: item.clone() }
+    r.item = item.clone()
+    r
+}
+
+pub fn Quark.items_receive(mut q: Quark, code: u32, mut r: Reader) {
+    if code == APPS {
+        q.items.apps = []
+        q.items.index.clear()
+        q.items.revision += 1
+        while r.more() {
+            let (key, data, label, latin) = (r.text(), r.text(), r.text(), r.text())
+            let (pkg, user, version) = (r.text(), r.text(), r.text())
+            let (profile, flags) = (r.u32(), r.u32())
+            q.items.index.insert(key.clone(), q.items.apps.len())
+            q.items.apps.push(App {
+                norm: fold(label), latin: fold(latin), profile, pkg, user, version, system: (flags & 1) != 0, suspended: (flags & 2) != 0
+                item: Item { icon: "icon:$key", key, kind: .App, domain: "app", data, label }
+            })
+        }
+        q.search()
+    } else if code == SHORTCUTS {
+        q.items.shortcuts = []
+        while r.more() {
+            let (key, data, label, sub) = (r.text(), r.text(), r.text(), r.text())
+            q.items.shortcuts.push(Item { icon: "icon:$key", key, kind: .Shortcut, domain: "shortcut", data, label, sub })
+        }
+    } else if code == BADGES {
+        q.items.badges.clear()
+        while r.more() { let pkg = r.text(); let n = r.u32().to_u64(); q.items.badges.insert(move pkg, n) }
+    } else if code == PROFILES {
+        q.items.profiles = []
+        while r.more() { let kind = r.u32(); q.items.profiles.push(Profile { kind, locked: r.u32() != 0 }) }
+    } else if code == PACKS {
+        q.items.packs = []
+        while r.more() { let pkg = r.text(); let name = r.text(); q.items.packs.push((move pkg, move name)) }
+    } else if code == CHOICES {
+        q.items.choices = []
+        while r.more() { q.items.choices.push(r.text()) }
+    } else if code == PINNED {
+        let (key, data, label, sub) = (r.text(), r.text(), r.text(), r.text())
+        q.pin(Item { icon: "icon:$key", key, kind: .Shortcut, domain: "shortcut", data, label, sub })
+        q.go(.Home)
+    }
+}
+
+// Lookups other features use
+
+pub fn Quark.item_find(q: Quark, key: str) -> Option<Item> {
+    if q.items.index.lookup(key) is .Some(i) { return .Some(q.items.apps[i].item.clone()) }
+    for s in q.items.shortcuts { if s.key == key { return .Some(s.clone()) } }
+    for kind in q.results.keys_view() { if q.results.get_view(kind) is .Some(all) { for i in all { if i.key == key { return .Some(i.clone()) } } } }
+    if q.items.records.get_view(key) is .Some(r) { return .Some(r.item.clone()) }
+    .None
+}
+fn Quark.app_of(q: Quark, key: str) -> Option<App> { if q.items.index.lookup(key) is .Some(i) { .Some(q.items.apps[i].clone()) } else { .None } }
+pub fn Quark.hidden_level(q: Quark, key: str) -> i64 { if q.items.records.get_view(key) is .Some(r) { r.hidden } else { 0 } }
+/// Hidden from every list and search.
+pub fn Quark.is_hidden(q: Quark, key: str) -> bool { q.hidden_level(key) >= 2 }
+pub fn Quark.weight_of(q: Quark, key: str) -> f32 { if q.items.records.get_view(key) is .Some(r) { r.weight.to_f32() } else { 0.0 } }
+pub fn Quark.pinned(q: Quark, key: str) -> bool { if q.items.records.get_view(key) is .Some(r) { r.pin > 0 } else { false } }
+pub fn Quark.all_apps(q: Quark) -> Vec<Item> { let out: Vec<Item> = []; for a in q.items.apps { out.push(a.item.clone()) }; out }
+pub fn Quark.all_tags(q: Quark) -> Vec<str> { let out: Vec<str> = []; for t in q.items.tags.keys_view() { out.push(t.clone()) }; out.sort(); out }
+pub fn Quark.edit_favorites(mut q: Quark) { q.items.sheet = .Favorites }
+pub fn Quark.edit_tag(mut q: Quark, name: str) { q.type_in("items:tag", name); q.items.sheet = .Tag(name.clone()) }
+pub fn Quark.show_hidden_items(mut q: Quark) { q.items.sheet = .Hidden }
+pub fn Quark.name_of(q: Quark, item: Item) -> str {
+    if q.items.labels.lookup(item.key) is .Some(l) { return l }
+    if q.items.index.lookup(item.key) is .Some(i) { return q.items.apps[i].item.label.clone() }
+    item.label.clone()
+}
+
 /// Match quality of `query` against a label, 0 to 1, shared by every search source.
-pub fn Quark.match_score(_q: Quark, _query: str, _label: str) -> f32 { 0.0 }
+pub fn Quark.match_score(_q: Quark, query: str, label: str) -> f32 { match_text(query, label) }
+
+/// Drops hidden items and sorts by match and launch history.
+pub fn Quark.rank(q: Quark, move items: Vec<Item>) -> Vec<Item> {
+    let scored: Vec<(f32, Item)> = []
+    for i in move items {
+        if q.is_hidden(i.key) { continue }
+        scored.push((i.score * 0.6 + q.weight_of(i.key) * 0.4, move i))
+    }
+    scored.sort_by({ (a: (f32, Item), b: (f32, Item)) -> Ordering => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } })
+    let out: Vec<Item> = []
+    for p in move scored { let (_, i) = move p; out.push(move i) }
+    out
+}
+
+pub fn Quark.items_query(mut q: Quark, text: str) {
+    if text.is_empty() { return }
+    let f = fold(text)
+    let apps: Vec<Item> = []
+    for a in q.items.apps {
+        let s = std.num.max(match_folded(f, a.norm), match_folded(f, a.latin))
+        if q.items.labels.get_view(a.item.key) is .Some(l) { s = std.num.max(s, match_text(text, l)) }
+        for t in q.items.tags.keys_view() {
+            if q.items.tags.get_view(t) is .Some(keys) { if keys.contains(a.item.key) { s = std.num.max(s, match_text(text, t) * 0.8) } }
+        }
+        if s >= 0.8 { apps.push(Item { score: s, ..a.item.clone() }) }
+    }
+    let apps = q.rank(move apps)
+    q.results.insert("apps", move apps)
+    if q.prefs.flag("shortcutSearchEnabled") && text.len() > 2 {
+        let blocked = q.prefs.list("shortcutSearchBlocklist")
+        let found: Vec<Item> = []
+        for s in q.items.shortcuts {
+            let score = std.num.max(match_text(text, s.label), match_text(text, s.sub) * 0.8)
+            if score >= 0.8 && !blocked.contains(package_of(s.key)) { found.push(Item { score, ..s.clone() }) }
+        }
+        let found = q.rank(move found)
+        q.results.insert("shortcuts", move found)
+    }
+}
+
+/// The package in `app://pkg:Activity` or `shortcut://pkg/id`.
+pub fn package_of(key: str) -> str {
+    let at = (key.find("://") catch { NotFound => return "" }) + 3
+    let end = at
+    while end < key.len() && key.byte(end) != ':' && key.byte(end) != '/' { end += 1 }
+    key[at..end].clone()
+}
+
+/// The best result for Enter in the search field.
+pub fn Quark.best_match(q: Quark) -> Option<Item> {
+    for kind in ["apps", "shortcuts", "events", "places", "contacts", "articles", "websites", "files"] {
+        if q.results.get_view(kind) is .Some(all) { if all.len() > 0 { return .Some(all[0].clone()) } }
+    }
+    .None
+}
+
+/// Opens an item and counts the launch for the ranking.
+pub fn Quark.launch(mut q: Quark, item: Item) {
+    if item.kind == .Tag { q.items.tag = item.label.clone(); return }
+    let alpha: f64 = match q.prefs.text("rankingWeightFactor") { "Low" => 0.01, "High" => 0.1, _ => 0.03 }
+    let keys = q.items.records.keys_view().to_vec()
+    for k in keys {
+        if k == item.key { continue }
+        if q.items.records.remove(k) is .Some(r) { if r.weight > 0.001 { r.weight = r.weight * (1.0 - alpha) }; q.items.records.insert(k.clone(), move r) }
+    }
+    let r = q.record(item)
+    r.launches += 1
+    r.weight = r.weight + alpha * (1.0 - r.weight)
+    q.items.records.insert(item.key.clone(), move r)
+    q.items_save()
+    q.open(item.key, item.data)
+}
+
+pub fn Quark.pin(mut q: Quark, item: Item) {
+    let r = q.record(item)
+    if r.pin == 0 { r.pin = 1 }
+    q.items.records.insert(item.key.clone(), move r)
+    q.items_save()
+}
+
+/// Favorites in the old order: sorted by hand, then pinned, then frequently used.
+pub fn Quark.favorites(q: Quark, frequent: bool, limit: u64) -> Vec<Item> {
+    let rows: Vec<(i64, f64, i64, Item)> = []
+    for key in q.items.records.keys_view() {
+        if q.items.records.get_view(key) is .Some(r) {
+            if r.pin == 0 && (!frequent || r.launches == 0 || r.hidden > 0) { continue }
+            if r.item.kind == .App && !q.items.index.contains(key) { continue }
+            if r.item.kind == .Tag { continue }
+            rows.push((r.pin, r.weight, r.launches, r.item.clone()))
+        }
+    }
+    rows.sort_by({ (a: (i64, f64, i64, Item), b: (i64, f64, i64, Item)) -> Ordering =>
+        if a.0 != b.0 { if a.0 > b.0 { .Less } else { .Greater } } else if a.1 != b.1 { if a.1 > b.1 { .Less } else { .Greater } } else if a.2 > b.2 { .Less } else if a.2 < b.2 { .Greater } else { .Equal }
+    })
+    let pinned: u64 = 0
+    for r in rows { if r.0 > 0 { pinned += 1 } }
+    let cols = std.num.max(q.prefs.int("gridColumnCount"), 1).to_u64()
+    let extra = std.num.max(q.prefs.int("favoritesFrequentlyUsedRows"), 0).to_u64() * cols
+    // Frequently used items complete the last pinned row, then add their own rows.
+    let room = pinned + extra + if pinned % cols == 0 { 0 } else { cols - pinned % cols }
+    let out: Vec<Item> = []
+    for r in move rows { let (_, _, _, item) = move r; if out.len() < room && (limit == 0 || out.len() < limit) { out.push(move item) } }
+    out
+}
+
+pub fn Quark.tag_items(q: Quark, tag: str) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for key in q.items.tags.lookup(tag) ?? [] { if q.item_find(key) is .Some(i) { out.push(i) } }
+    out
+}
+
+pub fn Quark.items_on(mut q: Quark, move m: ItemsMsg, mut _cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Tap(key) => if q.item_find(key) is .Some(i) { q.items.sheet = .None; q.launch(i) }
+        .Hold(key) => if q.item_find(key) is .Some(i) { q.items.sheet = .Details(i) }
+        .Close => q.items.sheet = .None
+        .Tab(t) => q.items.tab = t
+        .PickTag(t) => q.items.tag = if q.items.tag == t { "" } else { t }
+        .ToggleHidden => q.items.show_hidden = !q.items.show_hidden
+        .Pin(i) => { q.pin(i); q.items.sheet = .None }
+        .Unpin(i) => {
+            let r = q.record(i)
+            r.pin = 0
+            q.items.records.insert(i.key.clone(), move r)
+            q.items_save()
+            if q.items.sheet is .Details(_) { q.items.sheet = .None }
+        }
+        .Move { key, up } => q.reorder(key, up)
+        .Hide { item, level } => {
+            let r = q.record(item)
+            r.hidden = level
+            q.items.records.insert(item.key.clone(), move r)
+            q.items_save()
+            q.search()
+        }
+        .Act { key, what } => {
+            let b = std.bytes.Bytes.new()
+            put_text(mut b, key)
+            put_text(mut b, what)
+            q.call(ACT, move b)
+            q.items.sheet = .None
+        }
+        .Customize(i) => {
+            q.type_in("items:label", q.items.labels.lookup(i.key) ?? "")
+            let tags: Vec<str> = []
+            for t in q.items.tags.keys_view() { if (q.items.tags.lookup(t) ?? []).contains(i.key) { tags.push(t.clone()) } }
+            q.type_in("items:tags", std.text.join(tags, ", "))
+            q.items.sheet = .Customize(i)
+        }
+        .SaveCustom(i) => { q.save_custom(i); q.items.sheet = .None }
+        .Icons(i) => {
+            q.items.choices = []
+            q.type_in("items:icon", "")
+            q.ask_choices(i, "")
+            q.items.sheet = .Icons(i)
+        }
+        .SetIcon { item, icon } => {
+            if icon.is_empty() { let _ = q.items.icons.remove(item.key) } else { q.items.icons.insert(item.key.clone(), icon) }
+            let r = q.record(item)
+            q.items.records.insert(item.key.clone(), move r)
+            q.items_save()
+            q.items.sheet = .Customize(item)
+        }
+        .EditFavorites => q.edit_favorites()
+        .ShowHidden => q.show_hidden_items()
+        .Lock { kind, on } => { let b = std.bytes.Bytes.new(); b.push_u32_le(kind); b.push_u32_le(if on { 1 } else { 0 }); q.call(LOCK, move b) }
+        .EditTag(t) => q.edit_tag(t)
+        .DeleteTag(t) => { let _ = q.items.tags.remove(t); if q.items.tag == t { q.items.tag = "" }; q.items_save(); q.items.sheet = .None }
+        .SaveTag(old) => {
+            let name = q.typed("items:tag").trim()
+            if name.is_empty() { q.toast(q.t("tag_name_empty_error")); return }
+            if name != old {
+                let keys = q.items.tags.remove(old) ?? []
+                for k in q.items.tags.lookup(name) ?? [] { if !keys.contains(k) { keys.push(k.clone()) } }
+                q.items.tags.insert(name, move keys)
+            }
+            q.items_save()
+            q.items.sheet = .None
+        }
+        .Tagged { key, tag } => {
+            let keys = q.items.tags.lookup(tag) ?? []
+            if keys.contains(key) { keys = keys.filter { k => k != key } } else { keys.push(key.clone()) }
+            q.items.tags.insert(tag, move keys)
+            if q.item_find(key) is .Some(i) { let r = q.record(i); q.items.records.insert(key, move r) }
+            q.items_save()
+        }
+    }
+}
+
+/// Pinned items sorted by hand have positions above 1, highest first.
+fn Quark.reorder(mut q: Quark, key: str, up: bool) {
+    let order = q.favorites(false, 0)
+    let at = order.len()
+    for i in 0..order.len() { if order[i].key == key { at = i } }
+    if at >= order.len() || (up && at == 0) || (!up && at + 1 >= order.len()) { return }
+    let other = if up { at - 1 } else { at + 1 }
+    for i in 0..order.len() {
+        let place = if i == at { other } else if i == other { at } else { i }
+        let r = q.record(order[i])
+        r.pin = (order.len() - place + 1).to_i64()
+        q.items.records.insert(order[i].key.clone(), move r)
+    }
+    q.items_save()
+}
+
+fn Quark.save_custom(mut q: Quark, item: Item) {
+    let label = q.typed("items:label").trim()
+    if label.is_empty() || label == item.label { let _ = q.items.labels.remove(item.key) } else { q.items.labels.insert(item.key.clone(), label) }
+    let wanted: Vec<str> = []
+    for t in q.typed("items:tags").split(",") { let t = t.trim(); if !t.is_empty() && !wanted.contains(t) { wanted.push(t) } }
+    for t in q.all_tags() {
+        let keys = q.items.tags.lookup(t) ?? []
+        if keys.contains(item.key) && !wanted.contains(t) {
+            keys = keys.filter { k => k != item.key }
+            if keys.is_empty() { let _ = q.items.tags.remove(t) } else { q.items.tags.insert(t.clone(), move keys) }
+        }
+    }
+    for t in wanted { let keys = q.items.tags.lookup(t) ?? []; if !keys.contains(item.key) { keys.push(item.key.clone()); q.items.tags.insert(t.clone(), move keys) } }
+    let r = q.record(item)
+    q.items.records.insert(item.key.clone(), move r)
+    q.items_save()
+}
+
+fn Quark.ask_choices(mut q: Quark, item: Item, text: str) {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, item.key)
+    put_text(mut b, item.data)
+    put_text(mut b, text)
+    q.call(GET_CHOICES, move b)
+}
+
+pub fn Quark.items_edited(mut q: Quark, name: str) {
+    if name == "items:icon" { if q.items.sheet is .Icons(i) { let item = i.clone(); let text = q.typed(name); q.ask_choices(item, text) } }
+}
+
+// Drawing
+
+/// The picture key of an item's icon with every setting that changes how it looks, so a change loads a new picture.
+pub fn Quark.icon_key(q: Quark, item: Item) -> str { q.icon_key_with(item, q.items.icons.lookup(item.key) ?? "") }
+
+fn Quark.icon_key_with(q: Quark, item: Item, custom: str) -> str {
+    if !item.icon.starts_with("icon:") { return item.icon.clone() }
+    let p = q.prefs
+    let flags = if p.flag("iconsAdaptify") { "a" } else { "" }
+    if p.flag("iconsThemed") { flags.push("t") }
+    if p.flag("iconsForceThemed") { flags.push("f") }
+    let (fg, bg) = if q.theme.dark { (q.theme.primary, q.theme.surface_container_high) } else { (q.theme.primary, q.theme.primary_container) }
+    let colors = if p.flag("iconsThemed") || custom.contains("themed") { "${hex6(fg)}${hex6(bg)}" } else { "" }
+    let day = (q.system.now_ms / 1000 + q.system.zone_offset_s.to_i64()) / 86400
+    "icon:${p.text("iconsShape")}|$flags|${p.text("iconsPack")}|$colors|${q.items.revision}.$day|${json_quote(custom)}|${item.key}"
+}
+
+pub fn Quark.item_icon(q: Quark, mut v: ui.View<Msg>, key: str, item: Item, size: f32) {
+    if item.icon.starts_with("res:") {
+        // A plain symbol sits on a tinted disc.
+        let disc = v.style(ui.Style { bg: .Some(color(q.theme.secondary_container, 1.0)), radius: size / 2.0 })
+        v.col(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: disc }) { mut v =>
+            q.image(mut v, "i", "${item.icon}#${hex6(q.theme.on_secondary_container)}", size * 0.5, size * 0.5, 0.0)
+        }
+        return
+    }
+    let count: u64 = if item.kind == .App && q.prefs.flag("badgesNotifications") { q.items.badges.lookup(package_of(item.key)) ?? 0 } else { 0 }
+    v.stack(key, ui.Box.fixed(size, size)) { mut v =>
+        q.image(mut v, "i", q.icon_key(item), size, size, if item.icon.starts_with("icon:") { 0.0 } else { size / 2.0 })
+        if count > 0 {
+            v.row("b", ui.Box { w: .Fixed(size), justify: .End }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(color(q.theme.tertiary, 1.0)), color: .Some(color(q.theme.on_tertiary, 1.0)), radius: 8.0, font: ui.Font { align: .Center, line_height: 16.0, ..ui.Font.sized(10.0, FACE_MEDIUM) } })
+                v.text_box("n", if count > 99 { "99" } else { "$count" }, .Fixed(16.0), .Fixed(16.0), st)
+            }
+        }
+    }
+}
+
+/// Items as icons with labels, or as a list, following the grid settings.
+pub fn Quark.item_grid(q: Quark, mut v: ui.View<Msg>, key: str, items: [Item]) {
+    if items.len() == 0 { return }
+    if q.prefs.flag("gridList") { v.col(key, ui.Box {}) { mut v => for i in items { q.item_row(mut v, i.key, i) } }; return }
+    q.icon_grid(mut v, key, items, q.prefs.flag("gridLabels"), q.theme.on_surface)
+}
+
+pub fn Quark.icon_grid(q: Quark, mut v: ui.View<Msg>, key: str, items: [Item], labels: bool, ink_rgb: u32) {
+    let cols = std.num.clamp(q.prefs.int("gridColumnCount"), 1, 12).to_u64()
+    let size = std.num.clamp(q.prefs.num("gridIconSize"), 24.0, 96.0).to_f32()
+    let press = v.style(ui.Style { radius: q.theme.shape_m, pressed_bg: .Some(color(q.theme.on_surface, 0.12)) })
+    let text = v.style(ui.Style { color: .Some(color(ink_rgb, 1.0)), font: ui.Font { align: .Center, line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) } })
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        for r in 0..(items.len() + cols - 1) / cols {
+            v.row_ix(r, ui.Box {}) { mut v =>
+                for c in 0..cols {
+                    let i = r * cols + c
+                    if i >= items.len() { v.spacer("e$c", .Fill, .Fixed(1.0)); continue }
+                    let item = items[i]
+                    let name = q.name_of(item)
+                    v.col(item.key, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(2.0, 8.0), style: press }) { mut v =>
+                        q.item_icon(mut v, "i", item, size)
+                        if labels { v.text_box("t", name, .Fill, .Fixed(16.0), text) }
+                    }
+                    v.on_click(.Items(.Tap(item.key.clone())))
+                    v.on_right_click(.Items(.Hold(item.key.clone())))
+                    v.describe_label(name)
+                }
+            }
+        }
+    }
+}
+
+/// One item as a row: icon, label, `sub`; tap opens, long press shows details.
+pub fn Quark.item_row(q: Quark, mut v: ui.View<Msg>, key: str, item: Item) {
+    let t = q.theme
+    let press = v.style(ui.Style { pressed_bg: .Some(color(t.on_surface, 0.1)) })
+    let name = q.name_of(item)
+    v.row(key, ui.Box { min_h: 56.0, gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 8.0), style: press }) { mut v =>
+        if item.kind != .App || !q.prefs.flag("gridList") || q.prefs.flag("gridListIcons") { q.item_icon(mut v, "i", item, 40.0) }
+        v.col("t", ui.Box {}) { mut v =>
+            line(mut v, "a", name, .TitleSmall, t.on_surface)
+            if !item.sub.is_empty() { line(mut v, "b", item.sub, .BodySmall, t.on_surface_variant) }
+        }
+    }
+    v.on_click(.Items(.Tap(item.key.clone())))
+    v.on_right_click(.Items(.Hold(item.key.clone())))
+    v.describe_label(name)
+}
+
+/// The favorites block with its tags; `rows` 0 means all. Used by the home dock, search page, clock and favorites widget.
+pub fn Quark.favorites_draw(q: Quark, mut v: ui.View<Msg>, key: str, rows: u64) {
+    let cols = std.num.max(q.prefs.int("gridColumnCount"), 1).to_u64()
+    if rows > 0 { q.icon_grid(mut v, key, q.favorites(false, rows * cols), false, q.theme.on_surface); return }
+    v.col(key, ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+        let tags = q.all_tags()
+        let items = if q.items.tag.is_empty() { q.favorites(q.prefs.flag("favoritesFrequentlyUsed"), 0) } else { q.tag_items(q.items.tag) }
+        if items.is_empty() { v.row("none", ui.Box { pad: ui.Insets.all(12.0) }) { mut v => words(mut v, "e", if q.items.tag.is_empty() { q.t("favorites_empty") } else { q.t("favorites_empty_tag") }, .BodySmall, q.theme.on_surface_variant) } }
+        q.item_grid(mut v, "g", items)
+        let edit = q.prefs.flag("favoritesEditButton")
+        if tags.len() > 0 || edit {
+            v.row("tags", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let per = std.num.max(q.width - 110.0, 100.0) / 96.0
+                let shown: u64 = 0
+                for t in tags { if shown.to_f32() + 1.0 > per { break }; shown += 1; q.chip(mut v, "t$t", "", t, q.items.tag == t, .Items(.PickTag(t.clone()))) }
+                v.space()
+                if edit { q.icon_button(mut v, "edit", "edit_24px", q.t("menu_item_edit_favs"), q.theme.on_surface_variant, if q.items.tag.is_empty() { .Items(.EditFavorites) } else { .Items(.EditTag(q.items.tag.clone())) }) }
+            }
+        }
+    }
+}
+
+/// This feature's part of the search page: favorites and all apps while nothing is typed, matches otherwise.
+pub fn Quark.items_results(q: Quark, mut v: ui.View<Msg>) {
+    if !q.typed("query").trim().is_empty() {
+        for kind in ["apps", "shortcuts"] {
+            if q.results.get_view(kind) is .Some(all) {
+                if all.is_empty() { continue }
+                q.card(mut v, kind) { mut v =>
+                    if kind == "apps" { v.col("p", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => q.item_grid(mut v, "g", all.view_of()) } }
+                    else { for i in 0..std.num.min(all.len(), 5) { q.item_row(mut v, all[i].key, all[i]) } }
+                }
+            }
+        }
+        return
+    }
+    if q.prefs.flag("favoritesEnabled") { q.card(mut v, "favs") { mut v => q.favorites_draw(mut v, "f", 0) } }
+    if !q.prefs.flag("searchAllApps") { return }
+    let (apps, hidden): (Vec<Item>, Vec<Item>) = ([], [])
+    let split = q.prefs.flag("separateWorkProfile") && q.items.profiles.len() > 1
+    for a in q.items.apps {
+        if split && a.profile != q.items.tab { continue }
+        if q.hidden_level(a.item.key) > 0 { hidden.push(a.item.clone()) } else { apps.push(a.item.clone()) }
+    }
+    q.card(mut v, "apps") { mut v =>
+        v.col("p", ui.Box { gap: 8.0, pad: ui.Insets.all(8.0) }) { mut v =>
+            if split { q.profile_tabs(mut v) }
+            let locked = false
+            for p in q.items.profiles { if split && p.kind == q.items.tab && p.locked { locked = true } }
+            if locked {
+                v.col("locked", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
+                    q.icon(mut v, "i", if q.items.tab == 2 { "lock_48px" } else { "enterprise_off_48px" }, 48.0, q.theme.secondary)
+                    q.button(mut v, "u", q.t(if q.items.tab == 2 { "profile_private_profile_action_unlock" } else { "profile_work_profile_action_unlock" }), .Filled, .Items(.Lock { kind: q.items.tab, on: false }))
+                }
+            } else { q.item_grid(mut v, "g", apps) }
+        }
+    }
+    if hidden.len() > 0 && q.prefs.flag("hiddenItemsShowButton") {
+        v.row("hb", ui.Box { justify: .Center }) { mut v => q.icon_button(mut v, "h", if q.items.show_hidden { "visibility_off_24px" } else { "visibility_24px" }, q.t("preference_hidden_items"), 0xFFFFFFu32, .Items(.ToggleHidden)) }
+        if q.items.show_hidden { q.card(mut v, "hidden") { mut v => v.col("p", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => q.item_grid(mut v, "g", hidden) } } }
+    }
+}
+
+fn Quark.profile_tabs(q: Quark, mut v: ui.View<Msg>) {
+    v.row("tabs", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        for p in q.items.profiles {
+            let (name, res) = match p.kind { 1 => ("apps_profile_work", "enterprise_24px"), 2 => ("apps_profile_private", "lock_24px"), _ => ("apps_profile_main", "person_24px") }
+            q.chip(mut v, name, res, q.t(name), q.items.tab == p.kind, .Items(.Tab(p.kind)))
+        }
+        v.space()
+        for p in q.items.profiles { if p.kind == q.items.tab && p.kind != 0 && !p.locked { q.icon_button(mut v, "lock", "lock_24px", q.t("menu_app_lock"), q.theme.on_surface_variant, .Items(.Lock { kind: p.kind, on: true })) } }
+    }
+}
+
+/// Pop-ups, sheets and dialogs, drawn over everything else.
+pub fn Quark.items_overlay(q: Quark, mut v: ui.View<Msg>) {
+    match q.items.sheet {
+        .None => {}
+        .Details(item) => q.sheet(mut v, "details", "", .Items(.Close)) { mut v => q.item_details(mut v, item) }
+        .Customize(item) => q.sheet(mut v, "custom", q.t("menu_customize"), .Items(.Close)) { mut v =>
+            v.col("p", ui.Box { gap: 12.0, pad: ui.Insets.xy(24.0, 8.0) }) { mut v =>
+                v.row("icon", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                    q.item_icon(mut v, "i", item, 64.0)
+                    if item.icon.starts_with("icon:") { q.button(mut v, "c", q.t("tag_icon_customicon"), .Tonal, .Items(.Icons(item.clone()))) }
+                }
+                q.input(mut v, "items:label", q.t("customize_item_label"))
+                q.input(mut v, "items:tags", q.t("customize_item_tags"))
+                words(mut v, "vis", q.t("customize_item_visibility"), .Label, q.theme.primary)
+                let now = q.hidden_level(item.key)
+                v.col("levels", ui.Box { gap: 8.0 }) { mut v =>
+                    for l in [(0i64, if item.kind == .App { "item_visibility_app_default" } else { "item_visibility_search_only" }), (1i64, "item_visibility_search_only"), (2i64, "item_visibility_hidden")] {
+                        if l.0 == 1 && item.kind != .App { continue }
+                        q.chip(mut v, "l${l.0}", if now == l.0 { "check_20px" } else { "" }, q.t(l.1), now == l.0, .Items(.Hide { item: item.clone(), level: l.0 }))
+                    }
+                }
+                v.row("end", ui.Box { justify: .End }) { mut v => q.button(mut v, "ok", q.t("save"), .Filled, .Items(.SaveCustom(item.clone()))) }
+            }
+        }
+        .Icons(item) => q.sheet(mut v, "icons", q.t("tag_icon_customicon"), .Items(.Customize(item.clone()))) { mut v =>
+            v.col("p", ui.Box { gap: 12.0, pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+                q.input(mut v, "items:icon", q.t("search_bar_placeholder"))
+                let cols = std.num.max((q.width - 32.0) / 72.0, 3.0).to_u64()
+                let choices: Vec<str> = [""]
+                for c in q.items.choices { choices.push(c.clone()) }
+                for r in 0..(choices.len() + cols - 1) / cols {
+                    v.row_ix(r, ui.Box {}) { mut v =>
+                        for c in 0..cols {
+                            let i = r * cols + c
+                            if i >= choices.len() { v.spacer("e$c", .Fill, .Fixed(1.0)); continue }
+                            let press = v.style(ui.Style { radius: q.theme.shape_m, pressed_bg: .Some(color(q.theme.on_surface, 0.12)) })
+                            v.col_ix(i, ui.Box { align: .Center, pad: ui.Insets.all(8.0), style: press }) { mut v => q.image(mut v, "i", q.icon_key_with(item, choices[i]), 48.0, 48.0, 0.0) }
+                            v.on_click(.Items(.SetIcon { item: item.clone(), icon: choices[i].clone() }))
+                            v.describe_label(q.t("tag_icon_customicon"))
+                        }
+                    }
+                }
+            }
+        }
+        .Favorites => q.sheet(mut v, "favorites", q.t("menu_item_edit_favs"), .Items(.Close)) { mut v =>
+            let all = q.favorites(false, 0)
+            if all.is_empty() { v.row("none", ui.Box { pad: ui.Insets.all(24.0) }) { mut v => words(mut v, "t", q.t("favorites_empty"), .Body, q.theme.on_surface_variant) } }
+            for i in all { q.edit_row(mut v, i, true) }
+            let used: Vec<Item> = []
+            for i in q.favorites(true, 0) { if !q.pinned(i.key) { used.push(i.clone()) } }
+            if used.len() > 0 { q.heading(mut v, "fu", q.t("edit_favorites_dialog_unpinned")) }
+            for i in used { q.edit_row(mut v, i, false) }
+        }
+        .Hidden => q.sheet(mut v, "hiddens", q.t("preference_hidden_items"), .Items(.Close)) { mut v =>
+            for key in q.items.records.keys_view() {
+                if q.hidden_level(key) == 0 { continue }
+                if q.item_find(key) is .Some(i) {
+                    v.row(key, ui.Box { align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        q.item_row(mut v, "r", i)
+                        q.icon_button(mut v, "show", "visibility_24px", q.t("menu_unhide"), q.theme.primary, .Items(.Hide { item: i.clone(), level: 0 }))
+                    }
+                }
+            }
+        }
+        .Tag(tag) => q.sheet(mut v, "tagsheet", q.t("edit_tag_title"), .Items(.Close)) { mut v =>
+            v.col("p", ui.Box { gap: 12.0, pad: ui.Insets.xy(24.0, 8.0) }) { mut v =>
+                q.input(mut v, "items:tag", q.t("tag_name"))
+                v.row("b", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                    if !tag.is_empty() { q.button(mut v, "d", q.t("menu_delete"), .Danger, .Items(.DeleteTag(tag.clone()))) }
+                    q.button(mut v, "s", q.t("save"), .Filled, .Items(.SaveTag(tag.clone())))
+                }
+            }
+            if !tag.is_empty() {
+                q.heading(mut v, "h", q.t("tag_select_items"))
+                let keys = q.items.tags.lookup(tag) ?? []
+                for a in q.items.apps { q.check_row(mut v, a.item.key, a.item, keys.contains(a.item.key), .Items(.Tagged { key: a.item.key.clone(), tag: tag.clone() })) }
+            }
+        }
+    }
+}
+
+/// An item with a check mark, for choosing several.
+pub fn Quark.check_row(q: Quark, mut v: ui.View<Msg>, key: str, item: Item, on: bool, move msg: Msg) {
+    let press = v.style(ui.Style { pressed_bg: .Some(color(q.theme.on_surface, 0.1)) })
+    v.row(key, ui.Box { h: .Fixed(56.0), gap: 16.0, align: .Center, pad: ui.Insets.xy(24.0, 0.0), style: press }) { mut v =>
+        q.item_icon(mut v, "i", item, 36.0)
+        line(mut v, "t", q.name_of(item), .Body, q.theme.on_surface)
+        if on { q.icon(mut v, "c", "check_24px", 24.0, q.theme.primary) }
+    }
+    v.on_click(move msg)
+    v.describe_switch(on)
+    v.describe_label(q.name_of(item))
+}
+
+fn Quark.edit_row(q: Quark, mut v: ui.View<Msg>, item: Item, pinned: bool) {
+    v.row(item.key, ui.Box { h: .Fixed(56.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 24.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        q.item_icon(mut v, "i", item, 36.0)
+        line(mut v, "t", q.name_of(item), .Body, q.theme.on_surface)
+        if pinned {
+            q.icon_button(mut v, "u", "keyboard_arrow_up_24px", q.t("menu_move_up"), q.theme.on_surface_variant, .Items(.Move { key: item.key.clone(), up: true }))
+            q.icon_button(mut v, "d", "keyboard_arrow_down_24px", q.t("menu_move_down"), q.theme.on_surface_variant, .Items(.Move { key: item.key.clone(), up: false }))
+            q.icon_button(mut v, "x", "close_24px", q.t("menu_favorites_unpin"), q.theme.on_surface_variant, .Items(.Unpin(item.clone())))
+        } else { q.icon_button(mut v, "p", "star_24px", q.t("menu_favorites_pin"), q.theme.primary, .Items(.Pin(item.clone()))) }
+    }
+}
+
+fn act_msg(item: Item, what: str) -> Msg { Msg.Items(.Act { key: item.key.clone(), what: what.clone() }) }
+
+fn Quark.item_details(q: Quark, mut v: ui.View<Msg>, item: Item) {
+    let t = q.theme
+    let sub = item.sub.clone()
+    if q.app_of(item.key) is .Some(a) { sub = "${q.tf("app_info_version", [a.version.clone()])}\n${a.pkg}" }
+    v.row("head", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets.xy(24.0, 8.0) }) { mut v =>
+        q.item_icon(mut v, "i", item, 56.0)
+        v.col("t", ui.Box { gap: 2.0 }) { mut v =>
+            words(mut v, "a", q.name_of(item), .Title, t.on_surface)
+            if !sub.is_empty() { words(mut v, "b", sub, .BodySmall, t.on_surface_variant) }
+        }
+    }
+    let pkg = package_of(item.key)
+    if item.kind == .App { for s in q.items.shortcuts { if package_of(s.key) == pkg { q.item_row(mut v, s.key, s) } } }
+    if q.pinned(item.key) { q.pref_row(mut v, "pin", "star_24px_filled", q.t("menu_favorites_unpin"), "", .Items(.Unpin(item.clone()))) }
+    else { q.pref_row(mut v, "pin", "star_24px", q.t("menu_favorites_pin"), "", .Items(.Pin(item.clone()))) }
+    q.pref_row(mut v, "edit", "tune_24px", q.t("menu_customize"), "", .Items(.Customize(item.clone())))
+    if item.kind == .App {
+        q.pref_row(mut v, "info", "info_24px", q.t("menu_app_info"), "", act_msg(item, "info"))
+        q.pref_row(mut v, "share", "share_24px", q.t("menu_share"), "", act_msg(item, "share"))
+        if q.app_of(item.key) is .Some(a) { if !a.system && a.profile == 0 { q.pref_row(mut v, "un", "delete_24px", q.t("menu_uninstall"), "", act_msg(item, "uninstall")) } }
+    }
+}
+
+/// Closes this feature's topmost overlay or inner screen; false if there was none.
+pub fn Quark.items_back(mut q: Quark) -> bool {
+    if q.items.sheet is .None { return false }
+    q.items.sheet = match q.items.sheet { .Icons(i) => .Customize(i.clone()), _ => .None }
+    true
+}
+
+test "launches raise an item and rows survive a save" {
+    let q = Quark {}
+    q.prefs = Prefs.new()
+    let a = Item { key: "app://a:A", kind: .App, domain: "app", data: "{}", label: "Alpha" }
+    let b = Item { key: "app://b:B", kind: .App, domain: "app", data: "{}", label: "Beta" }
+    q.items.index.insert(a.key.clone(), 0)
+    q.items.index.insert(b.key.clone(), 1)
+    q.items.apps.push(App { item: a.clone(), profile: 0, system: false, suspended: false, pkg: "a", user: "0", version: "1", norm: fold("Alpha"), latin: fold("Alpha") })
+    q.items.apps.push(App { item: b.clone(), profile: 0, system: false, suspended: false, pkg: "b", user: "0", version: "1", norm: fold("Beta"), latin: fold("Beta") })
+    q.launch(b)
+    q.pin(a)
+    assert q.favorites(true, 0)[0].label == "Alpha"
+    assert q.favorites(true, 0).len() == 2
+    q.reorder("app://a:A", false)
+    q.out.clear()
+    q.items_save()
+    let r = Reader { data: std.bytes.Bytes.into_vec(q.out[0].data.clone()) }
+    assert r.text() == "searchables.json"
+    q.files.insert("searchables.json", r.text())
+    q.items_load()
+    assert q.pinned("app://a:A") && q.weight_of("app://b:B") > 0.02
+    q.items_query("alp")
+    assert q.best_match() is .Some(_)
+    assert package_of("shortcut://org.x/id:3") == "org.x"
+}
