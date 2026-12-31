@@ -101,7 +101,7 @@ fn Host.scrolled(mut h: Host, ev: ui.engine.HostEvent, text: [u8]) -> bool {
 /// If something took it, lifting the finger no longer taps. True while the finger still rests.
 fn Host.held(mut h: Host, ev: ui.engine.HostEvent) -> bool {
     let k = ev.kind
-    if k == ui.engine.EV_DOWN { h.finger = .Some(ev) }
+    if k == ui.engine.EV_DOWN { h.finger = .Some(ev); h.app.scaffold.touch_y = ev.b.to_f32() / 16.0 }
     else if k == ui.engine.EV_UP || k == ui.engine.EV_MOVE || k == ui.engine.EV_SCROLL || k == ui.engine.EV_BLUR || k == ui.engine.EV_RESIZE { h.finger = .None }
     let .Some(down) = h.finger else { return false }
     if k != ui.engine.EV_TICK || ev.t_ns < down.t_ns + HOLD_NS { return true }
@@ -144,7 +144,7 @@ fn Host.event(mut h: Host, handle: u64, ev: ui.engine.HostEvent, reduced: bool, 
         else { h.app.scaffold_peek(.Some(ev.a.to_f32() / 10000.0)) }
         h.surface.inner.window.invalidate()
     } else if ev.kind == ui.android.EV_EDGES {
-        if ui.android.Edges.decode(text) is .Some(e) { h.app.edges = e.combined() }
+        if ui.android.Edges.decode(text) is .Some(e) { h.app.edges = e.combined(); h.app.keyboard = if e.ime.bottom > e.navigation.bottom { e.ime.bottom } else { 0.0 } }
         h.surface.inner.window.invalidate()
     } else if (ev.kind == ui.android.EV_EDIT || ev.kind == ui.android.EV_EDITOR_HEIGHT) && field is .Some(name) {
         if h.app.fields.remove(name) is .Some(f) {
@@ -162,6 +162,8 @@ fn Host.event(mut h: Host, handle: u64, ev: ui.engine.HostEvent, reduced: bool, 
     } else {
         if ev.kind == ui.engine.EV_RESIZE { h.app.width = ev.a.to_f32() / 16.0; h.app.height = ev.b.to_f32() / 16.0 }
         ui.android.route(mut h.surface.inner.window, mut h.app, ev)
+        // Any press outside the field takes its focus, but these filters belong to the keyboard.
+        if (ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP) && h.app.on_filters() { h.app.focus("query") }
     }
     if h.app.focus_next is .Some(name) {
         let id: u64 = if h.app.fields.get_view(name) is .Some(f) { std.cell.Cell.get(f.id) } else { 0 }

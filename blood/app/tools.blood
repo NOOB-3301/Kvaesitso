@@ -1,16 +1,21 @@
-/// Calculator, unit and currency converter, quick actions, Android settings search, search filters.
+/// Calculator, unit and currency converter, quick actions, search in the phone's settings, search filters.
 ///
 /// Quick actions are saved as the old database's rows in `searchactions.json` (type, label, data, color, icon,
 /// customIcon, options).
 namespace quark
 
-/// A button under the search field. `kind` is the row's type or "settings".
+/// A button under the search field. `kind` is the row's type.
 pub struct Action { pub kind: str, pub label: str, pub icon: str, pub data: str = "", pub more: str = "", pub tint: i64 = 0, pub picture: str = "" }
 
 /// What Android makes of the typed text.
 struct Facts { email: bool = false, phone: bool = false, url: str = "", minutes: Option<i64> = .None, start: Option<i64> = .None }
 
+/// A setting of the phone. `norm` is its title and `more` its other words, both as `setting_words` leaves them.
+struct Screen { title: str, path: str, intent: str, norm: str, more: str }
+
 pub struct Tools {
+    screens: Vec<Screen> = []
+    asked_screens: bool = false
     pub signs: Signs = Signs {}
     /// Currencies of the user's languages, the main one first.
     pub own: Vec<str> = []
@@ -38,6 +43,7 @@ const FACTS: u32 = 500
 const MONEY: u32 = 501
 const RUN: u32 = 502
 const COPY: u32 = 503
+const SCREENS: u32 = 504
 
 const RATES_URL: str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 const RATES_FILE: str = "rates.txt"
@@ -120,6 +126,13 @@ pub fn Quark.tools_receive(mut q: Quark, code: u32, mut r: Reader) {
             }
         }
         q.compute(q.tools.last.clone())
+    } else if code == SCREENS {
+        q.tools.screens = []
+        while r.more() {
+            let (title, path, words, intent) = (r.text(), r.text(), r.text(), r.text())
+            q.tools.screens.push(Screen { norm: setting_words(title), more: setting_words("$words $path"), title, path, intent })
+        }
+        q.find_settings()
     } else if code == FACTS {
         let text = r.text()
         // An answer to text that has been changed since.
@@ -142,6 +155,8 @@ pub fn Quark.tools_query(mut q: Quark, text: str) {
     q.tools.disclaimer = false
     q.compute(text)
     if text.is_empty() { q.tools.actions = []; return }
+    if !q.tools.asked_screens { q.tools.asked_screens = true; q.call(SCREENS, std.bytes.Bytes.new()) }
+    q.find_settings()
     q.refresh_rates()
     let b = std.bytes.Bytes.new()
     put_text(mut b, text)
@@ -156,7 +171,7 @@ fn Quark.compute(mut q: Quark, text: str) {
 
 // Quick actions
 
-/// The settings pages people search for: title, where it is, other words, Android's action, the row to highlight.
+/// Other names for common settings, for searches the phone's own list has no answer to: title, where it is, other words, Android's action, the row to highlight.
 const SETTINGS: str = """
 Refresh rate|Display|fps,hz,smooth,90hz,120hz,screen refresh|DISPLAY_SETTINGS|peak_refresh_rate
 Display|Settings|screen,monitor|DISPLAY_SETTINGS|
@@ -198,23 +213,54 @@ About phone|System|about device,device info,android version,model,imei,build num
 Wallpaper|Display|background,wallpapers|DISPLAY_SETTINGS|
 """
 
-/// Title prefix, then a word of the title, then the other words. The best three.
-fn settings_for(text: str) -> Vec<Action> {
-    let out: Vec<Action> = []
-    let want = std.text.lower(text)
-    if want.len() < 2 { return out }
-    let ranked: [Vec<Action>; 3] = [[], [], []]
-    for row in SETTINGS.split("\n") {
-        let p = row.split("|")
-        if p.len() < 5 { continue }
-        let title = std.text.lower(p[0])
-        let rank: u64 = if title.starts_with(want) { 0 } else { 3 }
-        if rank == 3 { for w in std.text.replace(title, "-", " ").split(" ") { if w.starts_with(want) { rank = 1 } } }
-        if rank == 3 { for k in p[2].split(",") { if k.starts_with(want) || k.split(" ").contains(want) { rank = 2 } } }
-        if rank < 3 { ranked[rank].push(Action { kind: "settings", label: "${p[0]} (${p[1]})", icon: "search_24px", data: "android.settings.${p[3]}", more: p[4].clone() }) }
+/// Lower case words with a space before each; "Wi-Fi" is one word.
+fn setting_words(text: str) -> str {
+    let out = ""
+    let gap = true
+    for u in fold(text) {
+        if u == 0x2Du32 || (u >= 0x2010u32 && u <= 0x2015u32) || u == 0x27u32 || u == 0x2019u32 { continue }
+        if u < 0x30u32 || (u > 0x39u32 && u < 0x61u32) || (u > 0x7Au32 && u < 0xC0u32) || (u >= 0x2000u32 && u < 0x2070u32) { gap = true; continue }
+        if gap { out.push(" "); gap = false }
+        if std.text.Char.check(u) is .Some(c) { out.push_char(c) }
     }
-    for r in ranked { for a in r { if out.len() < 3 { out.push(a.clone()) } } }
     out
+}
+
+/// How well a setting fits: every typed word must begin one of its words, those of the title count more. 0 for no.
+fn setting_score(want: str, s: Screen) -> f32 {
+    if s.norm == want { return 1.0 }
+    if s.norm.starts_with(want) { return 0.97 }
+    let (all, most) = (true, true)
+    for w in want.trim().split(" ") {
+        if s.norm.contains(" $w") { continue }
+        most = false
+        if !s.more.contains(" $w") { all = false }
+    }
+    if most { 0.93 } else if all { if s.more.contains(want) { 0.86 } else { 0.82 } } else { 0.0 }
+}
+
+fn setting_item(s: Screen, score: f32) -> Item {
+    let data = "{\"label\":${json_quote(s.title)},\"path\":${json_quote(s.path)},\"intent\":${json_quote(s.intent)}}"
+    Item { key: "settings://${s.intent}|${s.title}", kind: .Setting, domain: "settings", data, label: s.title.clone(), sub: s.path.clone(), icon: "res:settings_24px", score }
+}
+
+/// The phone's settings that fit what is typed, else the ones known by another name.
+fn Quark.find_settings(mut q: Quark) {
+    let want = setting_words(q.tools.last)
+    if want.len() < 3 { let _ = q.results.remove("tools"); return }
+    let found: Vec<Item> = []
+    for s in q.tools.screens { let n = setting_score(want, s); if n > 0.0 { found.push(setting_item(s, n)) } }
+    if found.is_empty() {
+        for row in SETTINGS.split("\n") {
+            let p = row.split("|")
+            if p.len() < 5 { continue }
+            let at = if p[4].is_empty() { "" } else { "S.%3Asettings%3Afragment_args_key=${p[4]};" }
+            let s = Screen { title: p[0].clone(), path: p[1].clone(), intent: "intent:#Intent;action=android.settings.${p[3]};${at}end", norm: setting_words(p[0]), more: setting_words(p[2]) }
+            let n = setting_score(want, s)
+            if n > 0.0 { found.push(setting_item(s, n)) }
+        }
+    }
+    q.results.insert("tools", q.rank(move found))
 }
 
 fn icon_of(n: i64) -> str {
@@ -242,7 +288,6 @@ fn Quark.actions_for(q: Quark, text: str, f: Facts) -> Vec<Action> {
     if std.text.lower(text) == std.text.lower(q.t("search_query_private_space")) {
         for p in q.items.profiles { if p.kind == 2 { out.push(Action { kind: "private_space", label: q.t(if p.locked { "search_action_private_space_unlock" } else { "search_action_private_space_lock" }), icon: "encrypted_24px", data: if p.locked { "0" } else { "1" } }) } }
     }
-    for a in settings_for(text) { out.push(a.clone()) }
     // A date or a time span is not a phone number.
     let span: Option<u64> = if f.start is .None && f.minutes is .None { q.time_span(text) } else { .None }
     let phone = f.phone && f.start is .None && f.minutes is .None && span is .None
@@ -357,7 +402,7 @@ pub fn Quark.result_order(q: Quark) -> Vec<str> {
 // Drawing
 
 /// Splits things `widths` wide into rows of at most `room`: the first and last (exclusive) index of each.
-fn flow(widths: [f32], room: f32, gap: f32) -> Vec<(u64, u64)> {
+pub fn flow(widths: [f32], room: f32, gap: f32) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let (from, used): (u64, f32) = (0, 0.0)
     for i in 0..widths.len() {
@@ -368,9 +413,9 @@ fn flow(widths: [f32], room: f32, gap: f32) -> Vec<(u64, u64)> {
     out
 }
 
-fn chip_width(mut v: ui.View<Msg>, label: str) -> f32 { v.measure_text(label, Type.font(.Label)) + 52.0 }
+pub fn chip_width(mut v: ui.View<Msg>, label: str) -> f32 { v.measure_text(label, Type.font(.Label)) + 52.0 }
 
-fn Quark.bar_room(q: Quark) -> f32 { std.num.max(std.num.min(q.width - q.edges.left - q.edges.right - 16.0, 900.0) - 24.0, 100.0) }
+pub fn Quark.bar_room(q: Quark) -> f32 { std.num.max(std.num.min(q.width - q.edges.left - q.edges.right - 16.0, 900.0) - 24.0, 100.0) }
 
 fn Quark.action_rows(q: Quark, mut v: ui.View<Msg>) -> Vec<(u64, u64)> {
     let widths: Vec<f32> = []
@@ -413,6 +458,7 @@ fn Quark.action_chip(q: Quark, mut v: ui.View<Msg>, ix: u64, on: bool) {
 pub fn Quark.tools_results(q: Quark, mut v: ui.View<Msg>) {
     if q.tools.conversion is .Some(c) { q.card(mut v, "units") { mut v => q.conversion_draw(mut v, c) } }
     if q.tools.result is .Some(x) { q.card(mut v, "sum") { mut v => q.result_draw(mut v, x) } }
+    q.list_card(mut v, "tools", "")
 }
 
 fn right_line(mut v: ui.View<Msg>, key: str, text: str, t: Type, rgb: u32) {
@@ -491,31 +537,67 @@ pub fn Quark.tools_back(mut q: Quark) -> bool {
 /// A filter's setting name, icon and text, by its name in the filter bar setting.
 fn filter_look(item: str) -> (str, str, str) {
     match item {
-        "Apps" => ("apps", "apps_20px", "search_filter_apps"), "Files" => ("files", "description_20px", "preference_search_files")
-        "Contacts" => ("contacts", "person_20px", "preference_search_contacts"), "Events" => ("events", "today_20px", "preference_search_calendar")
-        "Shortcuts" => ("shortcuts", "mobile_arrow_up_right_20px", "preference_search_appshortcuts"), "Articles" => ("articles", "wikipedia", "preference_search_wikipedia")
-        "Websites" => ("websites", "public_20px", "preference_search_websites"), "Places" => ("places", "location_on_20px", "preference_search_locations")
-        "Tools" => ("tools", "handyman_20px", "search_filter_tools"), "HiddenResults" => ("hiddenItems", "visibility_off_20px", "preference_hidden_items")
+        "apps" => ("apps", "apps_20px", "search_filter_apps"), "files" => ("files", "description_20px", "preference_search_files")
+        "contacts" => ("contacts", "person_20px", "preference_search_contacts"), "events" => ("events", "today_20px", "preference_search_calendar")
+        "shortcuts" => ("shortcuts", "mobile_arrow_up_right_20px", "preference_search_appshortcuts"), "articles" => ("articles", "wikipedia", "preference_search_wikipedia")
+        "websites" => ("websites", "public_20px", "preference_search_websites"), "places" => ("places", "location_on_20px", "preference_search_locations")
+        "tools" => ("tools", "handyman_20px", "search_filter_tools"), "hidden" => ("hiddenItems", "visibility_off_20px", "preference_hidden_items")
         _ => ("allowNetwork", "language_20px", "search_filter_online")
     }
 }
 
+fn Quark.filter_chip(q: Quark, mut v: ui.View<Msg>, item: str) {
+    let (name, res, text) = filter_look(item)
+    let on = q.filter_on(name) && !(one_of(CATEGORIES, name) && q.tools.categories_on() == CATEGORIES.len())
+    q.chip(mut v, name, res, q.t(text), on, .Tools(.Filter(name.clone())))
+}
+
+fn is_switch(item: str) -> bool { item == "online" || item == "hidden" }
+/// Whether a line goes before this chip, between kinds of results and the other two filters.
+fn splits(items: [str], i: u64) -> bool { i > 0 && is_switch(items[i]) != is_switch(items[i - 1]) }
+
+pub const FILTER_BAR_H: f32 = 50.0
+
+/// The filter bar above the keyboard, `x` points scrolled to the side. Returns how wide its chips are.
+pub fn Quark.filter_bar(q: Quark, mut v: ui.View<Msg>, x: f32) -> f32 {
+    let t = q.theme
+    let items: Vec<str> = []
+    // shortcut: places are left out, show them once search finds places.
+    for i in q.prefs.list("searchFilterBarItems") { if i != "places" { items.push(i.clone()) } }
+    let wide: f32 = 8.0
+    for i in 0..items.len() {
+        let (_, _, text) = filter_look(items[i])
+        wide += chip_width(mut v, q.t(text)) + if splits(items, i) { 17.0 } else { 8.0 }
+    }
+    let style = v.style(ui.Style { bg: .Some(color(t.surface_container_low, 1.0)), clip_children: true })
+    let edge = v.style(ui.Style { bg: .Some(color(t.outline_variant, 1.0)) })
+    v.stack("filters", ui.Box { h: .Fixed(FILTER_BAR_H), style }) { mut v =>
+        // Padding cannot be negative, but a child too wide for a row that ends at the right sticks out on the left.
+        v.row("at", ui.Box { h: .Fixed(FILTER_BAR_H), justify: .End }) { mut v =>
+            v.row("shift", ui.Box { w: .Fixed(q.width + x), h: .Fixed(FILTER_BAR_H) }) { mut v =>
+                v.row("in", ui.Box { w: .Fixed(std.num.max(wide, q.width)), h: .Fixed(FILTER_BAR_H), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    for i in 0..items.len() {
+                        if splits(items, i) { v.rect("d$i", ui.Box { style: edge, ..ui.Box.fixed(1.0, 32.0) }) }
+                        q.filter_chip(mut v, items[i])
+                    }
+                }
+            }
+        }
+        v.rect("line", ui.Box { h: .Fixed(1.0), style: edge })
+    }
+    wide
+}
+
 /// The filter chips, shown in place of the results.
 pub fn Quark.tools_filters(q: Quark, mut v: ui.View<Msg>) {
-    let all = q.tools.categories_on() == CATEGORIES.len()
     q.card(mut v, "filters") { mut v =>
         v.col("p", ui.Box { gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
-            for names in ["OnlineResults", "Apps,Files,Contacts,Events,Shortcuts,Articles,Websites,Places,Tools", "HiddenResults"] {
+            for names in ["online", "apps,files,contacts,events,shortcuts,articles,websites,tools", "hidden"] {
                 let part = names.split(",")
                 let widths: Vec<f32> = []
                 for n in part { let (_, _, text) = filter_look(n); widths.push(chip_width(mut v, q.t(text))) }
                 for r in flow(widths, q.bar_room() - 8.0, 8.0) {
-                    v.row(part[r.0], ui.Box { gap: 8.0 }) { mut v =>
-                        for i in r.0..r.1 {
-                            let (name, res, text) = filter_look(part[i])
-                            q.chip(mut v, name, res, q.t(text), q.filter_on(name) && !(all && one_of(CATEGORIES, name)), .Tools(.Filter(name.clone())))
-                        }
-                    }
+                    v.row(part[r.0], ui.Box { gap: 8.0 }) { mut v => for i in r.0..r.1 { q.filter_chip(mut v, part[i]) } }
                 }
             }
         }
@@ -534,9 +616,32 @@ test "typed text gets the actions it fits" {
     assert kinds(q, "5 min", Facts {}) == "timer websearch"
     assert kinds(q, "30 d", Facts {}) == "calendar websearch"
     assert kinds(q, "12:30", Facts { minutes: .Some(750) }) == "alarm websearch"
-    assert kinds(q, "wifi", Facts {}).starts_with("settings settings websearch")
     q.tools.rows = ["{\"type\":\"url\",\"label\":\"W\",\"data\":\"https://x.y/?q=$${1}\",\"options\":\"{\\\"encoding\\\":1}\"}"]
     assert q.actions_for("a b&\u{E4}", Facts {})[0].data == "https://x.y/?q=a+b%26%C3%A4"
+}
+
+test "phone settings are found by title, keyword and other names" {
+    let q = Quark {}
+    q.prefs = Prefs.new()
+    let r = reader_of([["Wi\u{2011}Fi", "Internet", "wireless", "i1"], ["Wi-Fi calling", "Calls & SMS", "", "i2"], ["Dark theme", "Display", "night mode", "i3"], ["Screen timeout", "Display", "", "i4"]])
+    q.tools_receive(SCREENS, mut r)
+    assert find(mut q, "wifi") == "Wi\u{2011}Fi,Wi-Fi calling" && find(mut q, "Wi-Fi c") == "Wi-Fi calling"
+    assert find(mut q, "night") == "Dark theme" && find(mut q, "time display") == "Screen timeout"
+    assert find(mut q, "fps") == "Refresh rate" && find(mut q, "zzz") == "" && find(mut q, "w") == ""
+}
+
+fn find(mut q: Quark, text: str) -> str {
+    q.tools.last = text.clone()
+    q.find_settings()
+    let out: Vec<str> = []
+    for i in q.results.lookup("tools") ?? [] { out.push(i.label.clone()) }
+    std.text.join(out, ",")
+}
+
+fn reader_of(rows: [[str]]) -> Reader {
+    let b = std.bytes.Bytes.new()
+    for r in rows { for t in r { put_text(mut b, t) } }
+    Reader { data: b.view_of().to_vec() }
 }
 
 test "filters select one, more, then all again" {

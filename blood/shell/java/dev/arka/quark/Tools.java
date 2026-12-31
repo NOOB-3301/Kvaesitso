@@ -1,6 +1,7 @@
 package dev.arka.quark;
 
 import android.app.SearchManager;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
@@ -15,6 +16,9 @@ import android.provider.Settings;
 import android.text.format.DateFormat;
 import android.util.Patterns;
 import android.view.HapticFeedbackConstants;
+
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.net.URISyntaxException;
 import java.text.ParseException;
@@ -31,9 +35,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-/** Quick actions, what typed text is, and currency names (500 to 599). */
+/** Quick actions, the phone's settings, what typed text is, and currency names (500 to 599). */
 final class Tools extends Feature {
-    private static final int FACTS = 500, MONEY = 501, RUN = 502, COPY = 503;
+    private static final int FACTS = 500, MONEY = 501, RUN = 502, COPY = 503, SCREENS = 504;
     private static final int EMAIL = 1, PHONE = 2, TIME = 4, DATE = 8;
 
     /** The last request for names, answered again when the language changes. Only touched on the worker thread. */
@@ -42,11 +46,37 @@ final class Tools extends Feature {
 
     Tools(Home home) { super(home); }
 
-    @Override void systemChanged() { home.work(() -> { if (day != null) sendMoney(); }); }
+    /** The language the phone's settings were read in, "" before anyone searched. */
+    private volatile String screensIn = "";
+
+    @Override void systemChanged() {
+        home.work(() -> { if (day != null) sendMoney(); });
+        if (!screensIn.isEmpty() && !screensIn.equals(locale().toLanguageTag())) sendScreens();
+    }
+
+    private void sendScreens() {
+        screensIn = locale().toLanguageTag();
+        home.workSlow(() -> {
+            Bridge.Out out = new Bridge.Out(1 << 17);
+            for (PhoneSettings.Entry e : PhoneSettings.read(home.getPackageManager())) out.text(e.title).text(e.path).text(e.words).text(e.intent.toUri(Intent.URI_INTENT_SCHEME));
+            home.send(SCREENS, out);
+        });
+    }
+
+    @Override boolean open(String key, String data) {
+        if (!key.startsWith("settings://")) return false;
+        try {
+            home.startActivity(Intent.parseUri(new JSONObject(data).optString("intent"), Intent.URI_INTENT_SCHEME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (URISyntaxException | JSONException | ActivityNotFoundException | SecurityException gone) {
+            home.launch(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
+        return true;
+    }
 
     @Override void receive(int code, Bridge.In in) {
         switch (code) {
             case FACTS: sendFacts(in.text()); break;
+            case SCREENS: sendScreens(); break;
             case MONEY:
                 day = in.text();
                 codes.clear();
@@ -122,13 +152,6 @@ final class Tools extends Feature {
     private void run(String kind, String data, String more) {
         try {
             switch (kind) {
-                case "settings": {
-                    Intent i = new Intent(data);
-                    if (!more.isEmpty()) i.putExtra(":settings:fragment_args_key", more);
-                    if (i.resolveActivity(home.getPackageManager()) == null) i = new Intent(Settings.ACTION_SETTINGS);
-                    home.launch(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                    break;
-                }
                 case "share":
                     home.launch(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, data), null));
                     break;

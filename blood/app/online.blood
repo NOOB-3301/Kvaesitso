@@ -15,7 +15,20 @@ pub struct Online {
     recent: Vec<(str, i64, Vec<Item>)> = []
 }
 
-pub enum OnlineMsg { Share(Item) }
+pub enum OnlineMsg { Share(Item), Listen { item: Item, on: u64 } }
+
+const LISTEN: u32 = 400
+/// Where music opens: name, package, search address in the app, the same on the web. The first two are always offered.
+const PLAYERS: [(str, str, str, str); 8] = [
+    ("Spotify", "com.spotify.music", "spotify:search:", "https://open.spotify.com/search/")
+    ("YouTube", "com.google.android.youtube", "https://www.youtube.com/results?search_query=", "https://www.youtube.com/results?search_query=")
+    ("YT Music", "com.google.android.apps.youtube.music", "https://music.youtube.com/search?q=", "https://music.youtube.com/search?q=")
+    ("Apple Music", "com.apple.android.music", "https://music.apple.com/search?term=", "https://music.apple.com/search?term=")
+    ("JioSaavn", "com.jio.media.jiobeats", "https://www.jiosaavn.com/search/", "https://www.jiosaavn.com/search/")
+    ("Amazon Music", "com.amazon.mp3", "https://music.amazon.com/search/", "https://music.amazon.com/search/")
+    ("Deezer", "deezer.android.app", "https://www.deezer.com/search/", "https://www.deezer.com/search/")
+    ("SoundCloud", "com.soundcloud.android", "https://soundcloud.com/search?q=", "https://soundcloud.com/search?q=")
+]
 
 /// Tag and address, iTunes first because it wins duplicates.
 const CATALOGUES: [(str, str); 6] = [
@@ -31,6 +44,13 @@ pub fn Quark.online_on(mut q: Quark, move m: OnlineMsg, mut _cmds: ui.Cmds<Msg>)
             let name = q.name_of(i)
             let text = if i.kind == .Article { "${first_chars(i.sub, 200)}…" } else { json_text(json_get(i.data, "description")) }
             q.share_text("$name\n\n${if text.is_empty() { "" } else { "$text\n\n" }}${json_text(json_get(i.data, "url"))}")
+        }
+        .Listen { item, on } => {
+            q.count_launch(item)
+            let (p, text) = (PLAYERS[on], url_encode(json_text(json_get(item.data, "search"))))
+            let b = std.bytes.Bytes.new()
+            for part in [p.1.clone(), "${p.2}$text", "${p.3}$text"] { put_text(mut b, part) }
+            q.call(LISTEN, move b)
         }
     }
 }
@@ -321,7 +341,41 @@ pub fn Quark.online_results(q: Quark, mut v: ui.View<Msg>, kind: str) {
     for i in all { q.card(mut v, i.key) { mut v => q.article_draw(mut v, i) } }
 }
 
-fn Quark.source_of(q: Quark, item: Item) -> str { if item.kind == .Track { "Open in Spotify" } else if item.kind == .Article { q.t("wikipedia_source") } else { "" } }
+/// The players to offer, by position in PLAYERS, with the app's own item if it is installed.
+fn Quark.players(q: Quark) -> Vec<(u64, Option<Item>)> {
+    let out: Vec<(u64, Option<Item>)> = []
+    for i in 0..PLAYERS.len() {
+        let app: Option<Item> = .None
+        for a in q.items.apps { if app is .None && a.pkg == PLAYERS[i].1 { app = .Some(a.item.clone()) } }
+        if app is .Some(_) || i < 2 { out.push((i, app)) }
+    }
+    out
+}
+
+/// A button per music app.
+fn Quark.players_draw(q: Quark, mut v: ui.View<Msg>, item: Item) {
+    let t = q.theme
+    let all = q.players()
+    let widths: Vec<f32> = []
+    for p in all { widths.push(chip_width(mut v, PLAYERS[p.0].0)) }
+    let style = v.style(ui.Style { border_w: 1.0, border: .Some(color(t.outline_variant, 1.0)), radius: t.shape_s, pressed_bg: .Some(color(t.on_surface, 0.14)) })
+    for r in flow(widths, q.bar_room() - 8.0, 8.0) {
+        v.row_ix(r.0, ui.Box { gap: 8.0 }) { mut v =>
+            for i in r.0..r.1 {
+                let (ix, app) = all[i].clone()
+                v.row("p$ix", ui.Box { w: .Hug, h: .Fixed(40.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style }) { mut v =>
+                    if app is .Some(a) { q.item_icon(mut v, "i", a, 20.0) } else { q.icon(mut v, "i", "play_circle_24px", 20.0, t.on_surface_variant) }
+                    let st = ink(mut v, .Label, t.on_surface_variant)
+                    v.text("t", PLAYERS[ix].0, st)
+                }
+                v.on_click(.Online(.Listen { item: item.clone(), on: ix }))
+                v.describe_label(q.tf("music_open_in", [PLAYERS[ix].0.clone()]))
+            }
+        }
+    }
+}
+
+fn Quark.source_of(q: Quark, item: Item) -> str { if item.kind == .Article { q.t("wikipedia_source") } else { "" } }
 fn picture_of(item: Item) -> str { json_text(json_get(item.data, "image")) }
 
 fn Quark.article_draw(q: Quark, mut v: ui.View<Msg>, item: Item) {
@@ -333,12 +387,13 @@ fn Quark.article_draw(q: Quark, mut v: ui.View<Msg>, item: Item) {
         v.row("h", ui.Box { gap: 16.0, align: if site { .Start } else { .Center } }) { mut v =>
             v.col("t", ui.Box { gap: 4.0 }) { mut v =>
                 words(mut v, "n", name, if site { .TitleSmall } else { .Title }, t.on_surface)
-                if site { words(mut v, "s", item.sub, .BodySmall, t.on_surface_variant) } else { words(mut v, "s", q.source_of(item), .LabelSmall, t.secondary) }
+                if item.kind == .Article { words(mut v, "s", q.source_of(item), .LabelSmall, t.secondary) } else { words(mut v, "s", item.sub, .BodySmall, t.on_surface_variant) }
             }
             if !image.is_empty() { q.image(mut v, "p", "url:$image", 72.0, 72.0, t.shape_s) }
             else if site && item.icon.starts_with("url:") { q.image(mut v, "p", item.icon, 48.0, 48.0, t.shape_s) }
         }
-        if !site { words(mut v, "x", item.sub, .BodySmall, t.on_surface_variant) }
+        if item.kind == .Article { words(mut v, "x", item.sub, .BodySmall, t.on_surface_variant) }
+        if item.kind == .Track { q.players_draw(mut v, item) }
     }
     v.on_click(.Items(.Tap(item.key.clone())))
     v.on_right_click(.Items(.Hold(item.key.clone())))
@@ -354,8 +409,11 @@ pub fn Quark.online_rows(q: Quark, mut v: ui.View<Msg>, item: Item) {
         v.row("pic", ui.Box { pad: ui.Insets.xy(24.0, 8.0) }) { mut v => q.image(mut v, "p", "url:$image", w, w * 9.0 / 16.0, q.theme.shape_m) }
     }
     if item.kind != .Track { v.col("about", ui.Box { pad: ui.Insets.xy(24.0, 8.0) }) { mut v => words(mut v, "t", item.sub, .Body, q.theme.on_surface) } }
-    q.pref_row(mut v, "open", "open_in_new_24px", if item.kind == .Track { q.source_of(item) } else { q.t("search_action_open_url") }, "", .Items(.Open(item.clone())))
-    if item.kind != .Track { q.pref_row(mut v, "share", "share_24px", q.t("menu_share"), "", .Online(.Share(item.clone()))) }
+    if item.kind == .Track { for p in q.players() { q.pref_row(mut v, "on${p.0}", "open_in_new_24px", q.tf("music_open_in", [PLAYERS[p.0].0.clone()]), "", .Online(.Listen { item: item.clone(), on: p.0 })) } }
+    else {
+        q.pref_row(mut v, "open", "open_in_new_24px", q.t("search_action_open_url"), "", .Items(.Open(item.clone())))
+        q.pref_row(mut v, "share", "share_24px", q.t("menu_share"), "", .Online(.Share(item.clone())))
+    }
 }
 
 /// Pop-ups, sheets and dialogs, drawn over everything else.

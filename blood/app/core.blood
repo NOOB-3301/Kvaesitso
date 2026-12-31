@@ -74,6 +74,8 @@ pub struct Quark {
     pub width: f32 = 0.0
     pub height: f32 = 0.0
     pub edges: ui.android.Insets = ui.android.Insets.zero()
+    /// Height of the keyboard above the bottom of the screen, 0 while it is closed.
+    pub keyboard: f32 = 0.0
     pub page: Page = .Home
     pub prefs: Prefs = Prefs.new()
     pub theme: Theme = Theme {}

@@ -10,6 +10,15 @@ import org.json.JSONObject;
 final class Online extends Feature {
     Online(Home home) { super(home); }
 
+    private static final int LISTEN = 400;
+
+    /** Opens a search in a music app, or on its website without the app. */
+    @Override void receive(int code, Bridge.In in) {
+        if (code != LISTEN) return;
+        String pkg = in.text(), uri = in.text(), web = in.text();
+        home.runOnUiThread(() -> listen(pkg, uri, web));
+    }
+
     @Override boolean open(String key, String data) {
         JSONObject o;
         try { o = new JSONObject(data); } catch (JSONException bad) { return false; }
@@ -23,9 +32,10 @@ final class Online extends Feature {
 
     private static Intent view(String url) { return new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); }
 
-    /** In the Spotify app, or on its website without it. */
-    private void spotify(String uri, String url) {
-        try { home.startActivity(view(uri).setPackage("com.spotify.music")); }
-        catch (android.content.ActivityNotFoundException | SecurityException none) { home.launch(view(url)); }
+    private void spotify(String uri, String url) { listen("com.spotify.music", uri, url); }
+
+    private void listen(String pkg, String uri, String web) {
+        try { home.startActivity(view(uri).setPackage(pkg)); }
+        catch (android.content.ActivityNotFoundException | SecurityException none) { home.launch(view(web)); }
     }
 }

@@ -5,7 +5,7 @@ namespace quark
 pub enum Swipe { None, Up, Down, Left, Right, Zoom }
 
 @derive(Eq, Copy)
-enum Drag { Idle, Undecided, Ours, Theirs }
+enum Drag { Idle, Undecided, Ours, Theirs, Filters }
 
 /// Where a move without a finger is heading: a critically damped spring.
 @derive(Copy)
@@ -39,6 +39,12 @@ pub struct Scaffold {
     /// Room the quick actions take in the search bar.
     actions_h: std.cell.Cell<f32> = std.cell.Cell.new(0.0)
     pub show_filters: bool = false
+    /// How far the filter bar is scrolled, the speed it still has, and how far it can go.
+    filter_x: f32 = 0.0
+    filter_speed: f32 = 0.0
+    filter_most: std.cell.Cell<f32> = std.cell.Cell.new(0.0)
+    /// Where the finger went down.
+    pub touch_y: f32 = 0.0
     /// The last look sent to Java.
     look_blur: u32 = 0xFFFFFFFFu32
     look_flags: u32 = 0
@@ -138,9 +144,16 @@ fn Quark.settle(mut q: Quark, to: f32, speed: f32) {
 
 /// Moves on by one frame; true while there is more to come.
 pub fn Quark.scaffold_tick(mut q: Quark, now: u64) -> bool {
+    let past = std.num.min(if now > q.scaffold.now { ((now - q.scaffold.now) / 1000).to_f32() / 1_000_000.0 } else { 0.0 }, 0.05)
     q.scaffold.now = now
+    let coasting = q.scaffold.filter_speed != 0.0
+    if coasting {
+        q.scroll_filters(q.scaffold.filter_speed * past)
+        q.scaffold.filter_speed = q.scaffold.filter_speed * std.f32.exp(0.0 - 4.0 * past)
+        if std.f32.abs(q.scaffold.filter_speed) < 20.0 { q.scaffold.filter_speed = 0.0 }
+    }
     let g = q.scaffold.glide
-    if !g.on { return false }
+    if !g.on { return coasting }
     // An event may carry a time slightly ahead of the frame's.
     let t = if now > g.since { ((now - g.since) / 1000).to_f32() / 1_000_000.0 } else { 0.0 }
     q.scaffold.at = std.num.clamp(spring_at(g, t), 0.0, 1.0)
@@ -148,6 +161,18 @@ pub fn Quark.scaffold_tick(mut q: Quark, now: u64) -> bool {
     q.scaffold.glide.on = false
     q.arrive(g.to)
     false
+}
+
+/// Moves the filter bar with a finger that went `dx` to the right.
+fn Quark.scroll_filters(mut q: Quark, dx: f32) { q.scaffold.filter_x = std.num.clamp(q.scaffold.filter_x - dx, 0.0, q.scaffold.filter_most.get()) }
+
+/// Room the filter bar takes above the keyboard: none unless someone is typing a search.
+fn Quark.filter_room(q: Quark) -> f32 { if q.page == .Search && q.keyboard > 0.0 && !q.scaffold.show_filters && q.prefs.flag("searchFilterBar") { FILTER_BAR_H } else { 0.0 } }
+
+/// Whether the finger went down on the filter bar.
+pub fn Quark.on_filters(q: Quark) -> bool {
+    let low = q.height - q.edges.bottom
+    q.filter_room() > 0.0 && !q.covered.get() && !q.scaffold.menu && q.scaffold.touch_y >= low - FILTER_BAR_H && q.scaffold.touch_y < low
 }
 
 fn spring_at(g: Glide, t: f32) -> f32 {
@@ -180,6 +205,8 @@ fn Quark.reset_page(mut q: Quark) {
     q.scaffold.drag = .Idle
     q.scaffold.menu = false
     q.scaffold.show_filters = false
+    q.scaffold.filter_x = 0.0
+    q.scaffold.filter_speed = 0.0
     q.filters_reset()
     q.scaffold.bar_away = 0.0
     q.scaffold.page_scroll.set(0)
@@ -220,11 +247,18 @@ pub fn Quark.scaffold_go(mut q: Quark, page: Page) {
 /// A finger scrolling, before anything else sees it. True if the scaffold keeps the event. Phases are Android's
 /// gesture phases (2 began, 3 moved, 5 ended, 6 cancelled); `coast` is the same for the fling afterwards.
 pub fn Quark.scaffold_scroll(mut q: Quark, phase: u32, coast: u32, dx: f32, dy: f32, vx: f32, vy: f32) -> bool {
-    if coast != 0 { return q.scaffold.drag == .Ours }
+    if coast != 0 { return q.scaffold.drag == .Ours || q.scaffold.drag == .Filters }
     if phase == 2 {
+        q.scaffold.filter_speed = 0.0
+        if q.on_filters() { q.scaffold.drag = .Filters; q.scroll_filters(dx); return true }
         if q.scaffold.glide.on { q.scaffold.glide.on = false; q.arrive(q.scaffold.glide.to) }
         q.scaffold.drag = .Undecided
         q.scaffold.was_open = q.page != .Home
+    }
+    if q.scaffold.drag == .Filters {
+        q.scroll_filters(dx)
+        if phase == 5 { q.scaffold.filter_speed = std.num.clamp(vx, 0.0 - 4000.0, 4000.0) }
+        return true
     }
     if q.scaffold.drag == .Undecided && (dx != 0.0 || dy != 0.0) { q.scaffold.drag = if q.takes(dx, dy) { .Ours } else { .Theirs } }
     if q.scaffold.drag != .Ours { return false }
@@ -365,6 +399,11 @@ pub fn Quark.scaffold_draw(q: Quark, mut v: ui.View<Msg>) {
             }
             if q.scaffold.over == .Home && q.scaffold.at > 0.0 { q.action_hint(mut v) }
             q.bar_draw(mut v)
+            if q.filter_room() > 0.0 {
+                v.col("low", ui.Box { justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: q.edges.bottom }, ..ui.Box.fill() }) { mut v =>
+                    q.scaffold.filter_most.set(std.num.max(q.filter_bar(mut v, q.scaffold.filter_x) - q.width, 0.0))
+                }
+            }
             if q.scaffold.menu { q.menu_draw(mut v) }
         } else {
             let page = v.style(ui.Style { bg: .Some(color(q.theme.surface_container, 1.0)), fade_enter: true })
@@ -395,7 +434,7 @@ fn Quark.bar_hidden(q: Quark) -> bool { q.prefs.text("searchBarStyle") == "Hidde
 fn Quark.page_pad(q: Quark, bar: bool) -> ui.Insets {
     let low = q.prefs.flag("searchBarBottom")
     let room = if bar { BAR_H + 16.0 + if q.page == .Search { q.scaffold.actions_h.get() } else { 0.0 } } else { 8.0 }
-    ui.Insets { left: 8.0 + q.edges.left, right: 8.0 + q.edges.right, top: q.edges.top + if low { 8.0 } else { room }, bottom: q.edges.bottom + if low { room } else { 8.0 } }
+    ui.Insets { left: 8.0 + q.edges.left, right: 8.0 + q.edges.right, top: q.edges.top + if low { 8.0 } else { room }, bottom: q.edges.bottom + q.filter_room() + if low { room } else { 8.0 } }
 }
 
 fn Quark.home_draw(q: Quark, mut v: ui.View<Msg>) {
@@ -479,7 +518,7 @@ fn Quark.bar_draw(q: Quark, mut v: ui.View<Msg>) {
     let dark_ink = match q.prefs.text("searchBarColors") { "Dark" => true, "Light" => false, _ => q.system.wallpaper_is_light }
     let ink_rgb = if !clear { t.on_surface } else if dark_ink { 0x1C1B1Fu32 } else { 0xFFFFFFu32 }
     let low = q.prefs.flag("searchBarBottom")
-    v.col("bar", ui.Box { align: .Center, justify: if low { .End } else { .Start }, pad: ui.Insets { left: 8.0 + q.edges.left, right: 8.0 + q.edges.right, top: q.edges.top + 8.0 - if low { 0.0 } else { q.scaffold.bar_away }, bottom: q.edges.bottom + 8.0 - if low { q.scaffold.bar_away } else { 0.0 } }, ..ui.Box.fill() }) { mut v =>
+    v.col("bar", ui.Box { align: .Center, justify: if low { .End } else { .Start }, pad: ui.Insets { left: 8.0 + q.edges.left, right: 8.0 + q.edges.right, top: q.edges.top + 8.0 - if low { 0.0 } else { q.scaffold.bar_away }, bottom: q.edges.bottom + q.filter_room() + 8.0 - if low { q.scaffold.bar_away } else { 0.0 } }, ..ui.Box.fill() }) { mut v =>
         let card = v.style(ui.Style { bg: .Some(color(t.surface_container_high, if clear { 0.0 } else { 1.0 })), radius: t.shape_m, clip_children: true, shadow_blur: if !clear && !q.scaffold.at_top { 8.0 } else { 0.0 }, shadow_dy: 2.0, shadow_alpha: if !clear && !q.scaffold.at_top { 0.3 } else { 0.0 }, opacity: if style == "Hidden" { q.scaffold.at } else { 1.0 } })
         v.col("card", ui.Box { max_w: 900.0, style: card }) { mut v =>
             if open && low { q.actions_draw(mut v) }
@@ -506,7 +545,7 @@ fn Quark.menu_draw(q: Quark, mut v: ui.View<Msg>) {
     v.rect("menu_out", ui.Box.fill())
     v.on_click(.Scaffold(.Menu))
     v.describe_label(q.t("close"))
-    v.col("menu", ui.Box { align: .End, justify: if low { .End } else { .Start }, pad: ui.Insets { left: 16.0, right: 16.0, top: q.edges.top + BAR_H + 12.0, bottom: q.edges.bottom + BAR_H + 12.0 }, ..ui.Box.fill() }) { mut v =>
+    v.col("menu", ui.Box { align: .End, justify: if low { .End } else { .Start }, pad: ui.Insets { left: 16.0, right: 16.0, top: q.edges.top + BAR_H + 12.0, bottom: q.edges.bottom + q.filter_room() + BAR_H + 12.0 }, ..ui.Box.fill() }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(color(q.theme.surface_container_high, 1.0)), radius: q.theme.shape_m, clip_children: true, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.3, fade_enter: true })
         v.col("box", ui.Box { w: .Fixed(220.0), style: st }) { mut v =>
             q.pref_row(mut v, "w", "wallpaper_24px", q.t("wallpaper"), "", .Scaffold(.Wallpaper))
@@ -514,6 +553,22 @@ fn Quark.menu_draw(q: Quark, mut v: ui.View<Msg>) {
             q.pref_row(mut v, "h", "help_24px", q.t("help"), "", .Scaffold(.Help))
         }
     }
+}
+
+test "the filter bar shows with the keyboard and scrolls by itself" {
+    let q = Quark { width: 400.0, height: 800.0, page: .Search }
+    assert q.filter_room() == 0.0
+    q.keyboard = 300.0
+    q.edges.bottom = 300.0
+    q.scaffold.filter_most.set(200.0)
+    assert q.filter_room() == FILTER_BAR_H
+    q.scaffold.touch_y = 470.0
+    assert q.scaffold_scroll(2, 0, 0.0 - 50.0, 0.0, 0.0, 0.0) && q.scaffold.filter_x == 50.0
+    assert q.scaffold_scroll(5, 0, 0.0, 0.0, 0.0 - 9000.0, 0.0)
+    while q.scaffold_tick(q.scaffold.now + 8_000_000) {}
+    assert q.scaffold.filter_x == 200.0 && q.page == .Search
+    q.scaffold.touch_y = 440.0
+    assert !q.scaffold_scroll(2, 0, 0.0 - 50.0, 0.0, 0.0, 0.0) && q.scaffold.filter_x == 200.0
 }
 
 test "swipes open pages and the opposite way closes them" {
