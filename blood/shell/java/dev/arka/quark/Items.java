@@ -237,14 +237,10 @@ final class Items extends Feature {
         LauncherActivityInfo a = apps.get(item);
         if (a != null) return icons.app(a, look, w);
         ShortcutInfo s = shortcuts.get(item);
-        if (s != null) {
-            Drawable d = service.getShortcutIconDrawable(s, 0);
-            return d == null ? null : icons.render(d, look, w);
-        }
-        if (item.startsWith("shortcut://")) {
-            String pkg = item.substring(11, item.indexOf('/', 11));
-            return icons.render(home.getPackageManager().getApplicationIcon(pkg), look, w);
-        }
-        return null;
+        Drawable own = s != null ? service.getShortcutIconDrawable(s, 0)
+                : item.startsWith("shortcut://") ? home.getPackageManager().getApplicationIcon(item.substring(11, item.indexOf('/', 11))) : null;
+        Bitmap chosen = icons.custom(own, look, w);
+        if (chosen != null) return chosen;
+        return own != null ? icons.render(own, look, w) : home.feature(Local.class).icon(item, icons, look, w);
     }
 }

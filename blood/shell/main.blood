@@ -10,12 +10,17 @@ extern service Bridge {
 /// Pictures over this many bytes push out the ones drawn longest ago.
 const PICTURE_BUDGET: u64 = 24 * 1024 * 1024
 
+/// How long a finger rests before it is a long press, as on Android.
+const HOLD_NS: u64 = 400_000_000
+
 struct Host {
     surface: ui.android.Surface<quark.Msg>
     app: quark.Quark
     ready: bool = false
     asked: Set<str> = Set.new()
     picture_bytes: u64 = 0
+    /// Where and when the finger went down, until it moves or lifts.
+    finger: Option<ui.engine.HostEvent> = .None
 }
 
 /// The name of the field with this identity.
@@ -92,6 +97,27 @@ fn Host.scrolled(mut h: Host, ev: ui.engine.HostEvent, text: [u8]) -> bool {
     ours
 }
 
+/// Android has no right button: a resting finger does what a right click does on a computer.
+/// If something took it, lifting the finger no longer taps. True while the finger still rests.
+fn Host.held(mut h: Host, ev: ui.engine.HostEvent) -> bool {
+    let k = ev.kind
+    if k == ui.engine.EV_DOWN { h.finger = .Some(ev) }
+    else if k == ui.engine.EV_UP || k == ui.engine.EV_MOVE || k == ui.engine.EV_SCROLL || k == ui.engine.EV_BLUR || k == ui.engine.EV_RESIZE { h.finger = .None }
+    let .Some(down) = h.finger else { return false }
+    if k != ui.engine.EV_TICK || ev.t_ns < down.t_ns + HOLD_NS { return true }
+    h.finger = .None
+    let before = h.app.handled
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        ui.android.route(mut h.surface.inner.window, mut h.app, ui.engine.HostEvent { kind, mods: 1 << ui.engine.BUTTON_SHIFT, a: down.a, b: down.b, t_ns: ev.t_ns })
+    }
+    if h.app.handled != before {
+        ui.android.cancel(mut h.surface.inner.window)
+        h.app.call(quark.HAPTIC, std.bytes.Bytes.new())
+        h.surface.inner.window.invalidate()
+    }
+    false
+}
+
 fn Host.event(mut h: Host, handle: u64, ev: ui.engine.HostEvent, reduced: bool, text: [u8]) -> u32
     needs { ui.WindowHost, ui.AndroidViewHost, Bridge } {
     if !h.ready {
@@ -104,6 +130,7 @@ fn Host.event(mut h: Host, handle: u64, ev: ui.engine.HostEvent, reduced: bool, 
     h.surface.inner.window.prefer(if reduced { .Instant } else { .Full })
     let kept: u32 = 0
     if h.app.scaffold_tick(ev.t_ns) { h.surface.inner.window.invalidate(); kept = ui.android.REQ_WANTS_FRAME }
+    if h.held(ev) { kept = ui.android.REQ_WANTS_FRAME }
     let focused = h.surface.inner.window.focused()
     let field = h.field_name(focused)
     if ev.kind == ui.android.EV_EXTERNAL {

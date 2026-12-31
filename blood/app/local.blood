@@ -1,19 +1,343 @@
-/// Search on the phone: contacts, calendar, files, cloud files, plugins; ranking and filters.
+/// Search on the phone: contacts, calendar, tasks and files, and the details of what it finds.
 namespace quark
 
-pub struct Local { stub: bool = false }
+/// A line of a details sheet, written by Java. Lines with the same `group` fold into one until it is tapped;
+/// `act` runs on a tap, `more` on the button at the end.
+struct Line { group: str, icon: str, label: str, text: str, act: str, more: str, more_icon: str }
 
-@derive(Eq)
-pub enum LocalMsg { None }
+pub struct Local {
+    /// Kinds whose results are all shown.
+    all: Vec<str> = []
+    text: str = ""
+    /// The item the lines below belong to.
+    key: str = ""
+    lines: Vec<Line> = []
+    /// The calendar or task list of the event shown.
+    pub owner: str = ""
+    open: str = ""
+    deleting: Option<Item> = .None
+}
 
-pub fn Quark.local_on(mut q: Quark, move m: LocalMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.local.stub = true }
-pub fn Quark.local_load(mut q: Quark) { q.local.stub = false }
-pub fn Quark.local_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.local.stub = false }
-pub fn Quark.local_http(mut q: Quark, _tag: str, _status: u32, _body: Vec<u8>) { q.local.stub = false }
-pub fn Quark.local_query(mut q: Quark, _text: str) { q.local.stub = false }
+pub enum LocalMsg { ShowAll(str), Ask(str), TurnOff(str), Unfold(str), Act { item: Item, act: str }, Copy(str), Delete(Item), Deleted(Item), Keep }
+
+const SEARCH: u32 = 300
+const DETAILS: u32 = 301
+const DO: u32 = 302
+const RESOLVE: u32 = 303
+const FOUND: u32 = 300
+const LINES: u32 = 301
+const RESOLVED: u32 = 303
+
+pub fn Quark.local_on(mut q: Quark, move m: LocalMsg, mut _cmds: ui.Cmds<Msg>) {
+    match move m {
+        .ShowAll(kind) => q.local.all.push(kind)
+        .Ask(group) => q.ask(group)
+        .TurnOff(setting) => {
+            let on = q.prefs.list(setting).filter { p => p != "local" }
+            q.prefs.set_list(setting, on)
+            q.save_prefs()
+            q.search()
+        }
+        .Unfold(group) => q.local.open = group
+        .Act { item, act } => q.local_act(item, act)
+        .Copy(text) => q.to_clipboard(text)
+        .Delete(item) => { q.close_details(); q.local.deleting = .Some(item) }
+        .Deleted(item) => { q.local.deleting = .None; q.send_act(item, "delete") }
+        .Keep => q.local.deleting = .None
+    }
+}
+
+fn Quark.send_act(mut q: Quark, item: Item, act: str) {
+    let b = std.bytes.Bytes.new()
+    for s in [item.key.clone(), item.data.clone(), act.clone()] { put_text(mut b, s) }
+    q.call(DO, move b)
+}
+
+fn Quark.local_act(mut q: Quark, item: Item, act: str) {
+    q.count_launch(item)
+    if act.starts_with("tel:") {
+        let direct = q.prefs.flag("contactSearchCallOnTap") && q.can("call")
+        q.intent(if direct { "android.intent.action.CALL" } else { "android.intent.action.DIAL" }, act, "")
+    } else if act.starts_with("smsto:") || act.starts_with("mailto:") { q.intent("android.intent.action.SENDTO", act, "") }
+    else if act.starts_with("geo:") || act.starts_with("google.navigation:") { q.intent("android.intent.action.VIEW", act, "") }
+    else { q.send_act(item, act) }
+}
+
+pub fn Quark.local_load(mut q: Quark) { q.local_refresh() }
+
+/// Favorites from other apps may have changed since they were saved.
+pub fn Quark.local_refresh(mut q: Quark) {
+    let b = std.bytes.Bytes.new()
+    for i in q.saved_items() { put_text(mut b, i.0); put_text(mut b, i.1) }
+    if b.len() > 0 { q.call(RESOLVE, move b) }
+}
+
+/// Asks for the lines of an item's details sheet.
+pub fn Quark.local_details(mut q: Quark, item: Item) {
+    q.local.key = ""
+    q.local.lines = []
+    q.local.owner = ""
+    q.local.open = ""
+    if !one_of(["contact", "calendar", "tasks.org", "file"], item.domain) { return }
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, item.key)
+    put_text(mut b, item.data)
+    q.local.key = item.key.clone()
+    q.call(DETAILS, move b)
+}
+
+fn Quark.read_item(q: Quark, mut r: Reader) -> Item {
+    let (key, domain, data, label) = (r.text(), r.text(), r.text(), r.text())
+    let (form, value, icon) = (r.text(), r.text(), r.text())
+    let sub = if form == "file" { q.file_type(value, label) } else if form.is_empty() { value } else { q.tf(form, [value]) }
+    Item { kind: kind_of(domain), key, domain, data, label, sub, icon }
+}
+
+pub fn Quark.local_receive(mut q: Quark, code: u32, mut r: Reader) {
+    if code == FOUND {
+        let (kind, text) = (r.text(), r.text())
+        if text != q.local.text { return }
+        let all: Vec<Item> = []
+        while r.more() { let i = q.read_item(mut r); i.score = match_text(text, q.name_of(i)); all.push(move i) }
+        let all = q.rank(move all)
+        q.results.insert(kind, move all)
+    } else if code == LINES {
+        if r.text() != q.local.key { return }
+        q.local.lines = []
+        while r.more() {
+            let l = Line { group: r.text(), icon: r.text(), label: r.text(), text: r.text(), act: r.text(), more: r.text(), more_icon: r.text() }
+            if l.icon == "calendar" { q.local.owner = l.text.clone() } else { q.local.lines.push(move l) }
+        }
+    } else if code == RESOLVED {
+        if r.u32() == 1 { q.item_forget(r.text()); q.close_details(); q.search(); return }
+        while r.more() {
+            let key = r.text()
+            let now: Option<Item> = if r.u32() == 1 { .Some(q.read_item(mut r)) } else { .None }
+            q.item_refresh(key, now)
+        }
+    }
+}
+
+pub fn Quark.local_http(mut _q: Quark, _tag: str, _status: u32, _body: Vec<u8>) {}
+
+pub fn Quark.local_query(mut q: Quark, text: str) {
+    if text != q.local.text { q.local.all = [] }
+    q.local.text = text.clone()
+    let flags: Vec<bool> = []
+    let size: u64 = 0
+    for _ in text.chars() { size += 1 }
+    let long = size >= 2
+    for s in [("contactSearchProviders", "local", "contacts"), ("calendarSearchProviders", "local", "calendar"), ("calendarSearchProviders", "tasks.org", "tasks"), ("fileSearchProviders", "local", "files")] {
+        flags.push(long && q.can(s.2) && q.prefs.list(s.0).contains(s.1))
+    }
+    // Also sent with nothing to look for: it stops the search before.
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, text)
+    for f in flags { b.push_u32_le(if f { 1 } else { 0 }) }
+    for c in q.prefs.list("calendarSearchExcludedCalendars") { put_text(mut b, c) }
+    q.call(SEARCH, move b)
+}
+
+/// What a file is, in words.
+fn Quark.file_type(q: Quark, mime: str, name: str) -> str {
+    let kind = match mime {
+        "resource/folder" => "directory"
+        "application/vnd.de.mm20.launcher2.backup" => return q.tf("file_type_launcherbackup", [q.t("app_name")])
+        "application/vnd.de.mm20.launcher2.theme" => return q.tf("file_type_launchertheme", [q.t("app_name")])
+        "application/zip" | "application/x-zip-compressed" | "application/x-gtar" | "application/x-tar" | "application/java-archive" | "application/x-7z-compressed" => "archive"
+        "application/x-gzip" | "application/gzip" | "application/x-bzip2" => "compressed"
+        "application/vnd.android.package-archive" => "android"
+        "text/x-asm" | "text/x-c" | "text/x-csrc" | "text/x-java" | "text/x-java-source" | "text/x-python" | "text/x-script.phyton" | "text/x-pascal" | "text/x-script.perl" | "text/javascript" | "application/javascript" | "application/json" => "source_code"
+        "application/vnd.oasis.opendocument.text" | "application/vnd.openxmlformats-officedocument.wordprocessingml.document" | "application/msword" | "application/x-iwork-pages-sffpages" | "application/vnd.apple.pages" | "application/vnd.google-apps.document" => "document"
+        "application/vnd.oasis.opendocument.spreadsheet" | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" | "application/vnd.ms-excel" | "application/x-iwork-numbers-sffnumbers" | "application/vnd.apple.numbers" | "application/vnd.google-apps.spreadsheet" => "spreadsheet"
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" | "application/vnd.ms-powerpoint" | "application/x-iwork-keynote-sffkey" | "application/vnd.apple.keynote" | "application/vnd.google-apps.presentation" => "presentation"
+        "text/plain" => "text", "application/vnd.google-apps.drawing" => "drawing", "application/vnd.google-apps.form" => "form", "application/epub+zip" => "ebook"
+        _ => if mime.starts_with("image/") { "image" } else if mime.starts_with("video/") { "video" } else if mime.starts_with("audio/") { "music" } else { "none" }
+    }
+    if kind == "none" {
+        let parts = name.split(".")
+        if parts.len() > 1 && !parts[0].is_empty() && !parts[parts.len() - 1].is_empty() { return q.tf("file_type_generic", [std.text.upper(parts[parts.len() - 1])]) }
+    }
+    q.t("file_type_$kind")
+}
+
+// Drawing
+
 /// This feature's part of the search page: a card per kind it has in `q.results`, nothing if there is none.
-pub fn Quark.local_results(_q: Quark, mut _v: ui.View<Msg>, _kind: str) {}
+pub fn Quark.local_results(q: Quark, mut v: ui.View<Msg>, kind: str) {
+    let (setting, group) = match kind { "contacts" => ("contactSearchProviders", "contacts"), "events" => ("calendarSearchProviders", "calendar"), _ => ("fileSearchProviders", "files") }
+    q.list_card(mut v, kind, if !q.can(group) && q.prefs.list(setting).contains("local") { setting } else { "" })
+}
+
+/// Results as rows, five until "Show all". `blocked` is the setting of a source that lacks its permission, or "".
+pub fn Quark.list_card(q: Quark, mut v: ui.View<Msg>, kind: str, blocked: str) {
+    let all: Vec<Item> = q.results.lookup(kind) ?? []
+    if all.is_empty() && blocked.is_empty() { return }
+    let whole = q.local.all.contains(kind) || q.only_filter(kind)
+    let shown = if whole { all.len() } else { std.num.min(all.len(), 5) }
+    let turned = q.prefs.flag("searchResultsReversed")
+    q.card(mut v, kind) { mut v =>
+        if !blocked.is_empty() && !turned { q.blocked_draw(mut v, blocked) }
+        if shown < all.len() && turned { q.show_all(mut v, kind) }
+        for n in 0..shown { let i = if turned { shown - 1 - n } else { n }; q.item_row(mut v, all[i].key, all[i]) }
+        if shown < all.len() && !turned { q.show_all(mut v, kind) }
+        if !blocked.is_empty() && turned { q.blocked_draw(mut v, blocked) }
+    }
+}
+
+fn Quark.show_all(q: Quark, mut v: ui.View<Msg>, kind: str) {
+    v.row("all", ui.Box { justify: .End, pad: ui.Insets.xy(8.0, 4.0) }) { mut v => q.button(mut v, "b", q.t("show_all"), .Text, .Local(.ShowAll(kind.clone()))) }
+}
+
+fn Quark.blocked_draw(q: Quark, mut v: ui.View<Msg>, setting: str) {
+    let t = q.theme
+    let (group, text) = match setting {
+        "contactSearchProviders" => ("contacts", q.t("missing_permission_contact_search")), "calendarSearchProviders" => ("calendar", q.t("missing_permission_calendar_search"))
+        _ => ("files", q.t("missing_permission_files_search"))
+    }
+    v.col("ask", ui.Box { gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.row("t", ui.Box { gap: 16.0, align: .Center }) { mut v => q.icon(mut v, "i", "lock_24px", 24.0, t.secondary); words(mut v, "w", text, .Body, t.on_surface) }
+        v.row("b", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            q.button(mut v, "off", q.t("turn_off"), .Text, .Local(.TurnOff(setting.clone())))
+            q.button(mut v, "on", q.t("grant_permission"), .Filled, .Local(.Ask(group.clone())))
+        }
+    }
+}
+
+/// An event's dot or a task's check circle, in the calendar's color.
+pub fn Quark.event_mark(q: Quark, mut v: ui.View<Msg>, item: Item, size: f32) {
+    let p = item.icon.split(":")
+    if p.len() < 4 { v.spacer("i", .Fixed(size), .Fixed(size)); return }
+    let res = match p[3] { "d" => "check_circle_24px_filled", "o" => "radio_button_unchecked_24px", _ => "circle_24px_filled" }
+    q.icon(mut v, "i", res, size, tone_of(parse_hex(p[1]) ?? q.theme.secondary, if q.theme.dark { 80.0 } else { 40.0 }))
+}
+
+fn line_msg(item: Item, act: str) -> Msg { Msg.Local(.Act { item: item.clone(), act: act.clone() }) }
+
+/// The lines Java found about an item, and what can be done with it.
+pub fn Quark.local_rows(q: Quark, mut v: ui.View<Msg>, item: Item) {
+    if q.local.key != item.key { return }
+    let t = q.theme
+    let lines = q.local.lines
+    v.col("facts", ui.Box { gap: 8.0, pad: ui.Insets.xy(24.0, 8.0) }) { mut v =>
+        let i: u64 = 0
+        while i < lines.len() {
+            let l = lines[i]
+            if l.label.starts_with("can_") { i += 1; continue }
+            if l.group.is_empty() {
+                if l.icon.is_empty() { words(mut v, "l$i", q.tf(l.label, [l.text.clone()]), .BodySmall, t.on_surface_variant) }
+                else {
+                    let press = v.style(ui.Style { radius: t.shape_s, pressed_bg: if l.act.is_empty() { .None } else { .Some(color(t.on_surface, 0.1)) } })
+                    v.row("l$i", ui.Box { gap: 16.0, align: .Center, min_h: 40.0, style: press }) { mut v => q.icon(mut v, "i", l.icon, 24.0, t.on_surface_variant); words(mut v, "t", l.text, .Body, t.on_surface) }
+                    if !l.act.is_empty() { v.on_click(line_msg(item, l.act)); v.describe_label(l.text) }
+                }
+                i += 1
+                continue
+            }
+            let end = i
+            while end < lines.len() && lines[end].group == l.group { end += 1 }
+            let box = v.style(ui.Style { border_w: 1.0, border: .Some(color(t.outline_variant, 1.0)), radius: t.shape_s, clip_children: true })
+            v.col(l.group, ui.Box { style: box }) { mut v =>
+                if end - i > 1 && q.local.open != l.group {
+                    let title = if l.group.starts_with("=") { l.group[1..].clone() } else { fill(q.plural(l.group, end - i), ["${end - i}"]) }
+                    let press = v.style(ui.Style { pressed_bg: .Some(color(t.on_surface, 0.1)) })
+                    v.row("fold", ui.Box { min_h: 56.0, gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 8.0), style: press }) { mut v =>
+                        q.line_icon(mut v, l.icon)
+                        words(mut v, "t", title, .TitleSmall, t.on_surface)
+                        q.icon(mut v, "go", "chevron_forward_24px", 24.0, t.on_surface_variant)
+                    }
+                    v.on_click(.Local(.Unfold(l.group.clone())))
+                    v.describe_label(title)
+                } else { for n in i..end { q.contact_line(mut v, n, item) } }
+            }
+            i = end
+        }
+    }
+    if item.kind == .File && item.domain == "file" {
+        q.pref_row(mut v, "open", "open_in_new_24px", q.t("menu_open_file"), "", .Items(.Open(item.clone())))
+        for l in lines {
+            if l.label == "can_share" { q.pref_row(mut v, "share", "share_24px", q.t("menu_share"), "", line_msg(item, "share")) }
+            if l.label == "can_delete" { q.pref_row(mut v, "delete", "delete_24px", q.t("menu_delete"), "", .Local(.Delete(item.clone()))) }
+        }
+    } else if item.kind == .Contact { q.pref_row(mut v, "open", "open_in_new_24px", q.t("menu_contacts_open_externally"), "", .Items(.Open(item.clone()))) }
+    else if item.kind == .Event { q.pref_row(mut v, "open", "open_in_new_24px", q.t("menu_calendar_open_externally"), "", .Items(.Open(item.clone()))) }
+}
+
+fn Quark.line_icon(q: Quark, mut v: ui.View<Msg>, icon: str) {
+    if icon.starts_with("app:") { q.image(mut v, "i", icon, 24.0, 24.0, 0.0) } else { q.icon(mut v, "i", icon, 24.0, q.theme.on_surface_variant) }
+}
+
+/// A number, address or app action of a contact: tap uses it, long press copies it.
+fn Quark.contact_line(q: Quark, mut v: ui.View<Msg>, ix: u64, item: Item) {
+    let t = q.theme
+    let l = q.local.lines[ix]
+    v.row("n$ix", ui.Box { align: .Center }) { mut v =>
+        let press = v.style(ui.Style { pressed_bg: .Some(color(t.on_surface, 0.1)) })
+        v.row("go", ui.Box { min_h: 56.0, gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 8.0), style: press }) { mut v =>
+            q.line_icon(mut v, l.icon)
+            v.col("t", ui.Box { gap: 2.0 }) { mut v =>
+                if !l.label.is_empty() { line(mut v, "a", q.t(l.label), .LabelSmall, t.secondary) }
+                words(mut v, "b", l.text, .TitleSmall, t.on_surface)
+            }
+        }
+        v.on_click(line_msg(item, l.act))
+        if !l.group.starts_with("=") { v.on_right_click(.Local(.Copy(l.text.clone()))) }
+        v.describe_label(l.text)
+        if !l.more.is_empty() {
+            q.icon_button(mut v, "more", l.more_icon, if l.more_icon == "sms_24px" { q.t("search_action_message") } else { q.t("menu_directions") }, t.on_surface_variant, line_msg(item, l.more))
+            v.spacer("e", .Fixed(8.0), .Fixed(1.0))
+        }
+    }
+}
+
 /// Pop-ups, sheets and dialogs, drawn over everything else.
-pub fn Quark.local_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
+pub fn Quark.local_overlay(q: Quark, mut v: ui.View<Msg>) {
+    if q.local.deleting is .Some(item) {
+        let text = "alert_delete_file"
+        for l in q.local.lines { if l.label == "can_delete" { text = l.text.clone() } }
+        q.dialog(mut v, "del", "", .Local(.Keep)) { mut v =>
+            words(mut v, "t", q.tf(text, [item.label.clone()]), .Body, q.theme.on_surface_variant)
+            v.row("b", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                q.button(mut v, "no", q.t("close"), .Text, .Local(.Keep))
+                q.button(mut v, "yes", q.t("menu_delete"), .Danger, .Local(.Deleted(item.clone())))
+            }
+        }
+    }
+}
+
 /// Closes this feature's topmost overlay or inner screen; false if there was none.
-pub fn Quark.local_back(mut _q: Quark) -> bool { false }
+pub fn Quark.local_back(mut q: Quark) -> bool {
+    if q.local.deleting is .None { return false }
+    q.local.deleting = .None
+    true
+}
+
+fn sample_answer(text: str) -> Reader {
+    let b = std.bytes.Bytes.new()
+    for s in ["contacts", text.clone(), "contact://1", "contact", "{\"id\":1}", "Joanna", "", "555", "icon:contact://1", "contact://2", "contact", "{\"id\":2}", "Anna", "", "", "icon:contact://2"] { put_text(mut b, s) }
+    Reader { data: std.bytes.Bytes.into_vec(move b) }
+}
+
+test "answers fill the list, stale ones do not, and a gone favorite hides" {
+    let q = Quark {}
+    q.prefs = Prefs.new()
+    q.system.granted = ["contacts", "files"]
+    q.strings.insert("file_type_generic", "%1$$s file")
+    q.local_query("an")
+    let ask = Reader { data: std.bytes.Bytes.into_vec(q.out[0].data.clone()) }
+    assert ask.text() == "an" && ask.u32() == 1 && ask.u32() == 0 && ask.u32() == 0 && ask.u32() == 1
+    let old = sample_answer("a")
+    q.local_receive(FOUND, mut old)
+    assert !q.results.contains("contacts")
+    let now = sample_answer("an")
+    q.local_receive(FOUND, mut now)
+    let all = q.results.lookup("contacts") ?? []
+    assert all.len() == 2 && all[0].label == "Anna" && all[0].kind == .Contact
+    q.pin(all[0])
+    assert q.favorites(false, 0).len() == 1
+    q.item_refresh("contact://2", .None)
+    assert q.favorites(false, 0).is_empty()
+    q.item_refresh("contact://2", .Some(Item { label: "Anne", ..all[0].clone() }))
+    assert q.favorites(false, 0)[0].label == "Anne"
+    assert q.file_type("application/x-odd", "a.xyz") == "XYZ file" && q.file_type("application/octet-stream", ".xyz") == "file_type_none"
+}

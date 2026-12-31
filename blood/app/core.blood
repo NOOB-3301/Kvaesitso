@@ -69,6 +69,8 @@ pub struct System {
 pub struct Field { pub id: std.cell.Cell<u64>, pub edit: ui.android.Editor }
 
 pub struct Quark {
+    /// Counts messages, so the host sees whether a long press did something.
+    pub handled: u64 = 0
     pub width: f32 = 0.0
     pub height: f32 = 0.0
     pub edges: ui.android.Insets = ui.android.Insets.zero()
@@ -140,7 +142,7 @@ pub fn on(mut q: Quark, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
 impl ui.App<Msg> for Quark {
     fn draw(q: Quark, mut v: ui.View<Msg>) { quark.draw(q, mut v) }
-    fn on(mut q: Quark, msg: Msg, mut cmds: ui.Cmds<Msg>) { quark.on(mut q, msg.clone(), mut cmds) }
+    fn on(mut q: Quark, msg: Msg, mut cmds: ui.Cmds<Msg>) { q.handled += 1; quark.on(mut q, msg.clone(), mut cmds) }
 }
 
 pub fn Quark.go(mut q: Quark, page: Page) { q.scaffold_go(page) }
@@ -173,9 +175,10 @@ pub fn Quark.receive(mut q: Quark, code: u32, mut r: Reader) {
         q.system.wallpaper_is_light = (flags & 8) != 0
         q.system.palette = []
         for _ in 0..r.u32() { q.system.palette.push(r.u32()) }
+        let before = q.system.granted.clone()
         q.system.granted = []
         for _ in 0..r.u32() { q.system.granted.push(r.text()) }
-        if q.loaded { q.themes_apply() }
+        if q.loaded { q.themes_apply(); if q.system.granted != before { q.local_refresh(); q.search() } }
     } else {
         match code / 100 {
             0 | 1 => q.scaffold_receive(code, mut r)
@@ -338,8 +341,9 @@ pub fn Quark.http(mut q: Quark, tag: str, method: str, url: str, headers: str, b
 pub fn Quark.t(q: Quark, name: str) -> str { q.strings.lookup(name) ?? name.clone() }
 
 /// Like `t`, with `%1$s`, `%2$d`, `%s` and so on filled in.
-pub fn Quark.tf(q: Quark, name: str, args: [str]) -> str {
-    let s = q.t(name)
+pub fn Quark.tf(q: Quark, name: str, args: [str]) -> str { fill(q.t(name), args) }
+
+pub fn fill(s: str, args: [str]) -> str {
     let out = ""
     let (i, next): (u64, u64) = (0, 0)
     while i < s.len() {

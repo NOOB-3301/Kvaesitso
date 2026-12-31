@@ -13,6 +13,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
+import android.graphics.ColorSpace;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -121,29 +122,33 @@ final class Icons {
         }
     }
 
-    Bitmap app(LauncherActivityInfo a, Look look, int px) throws JSONException, PackageManager.NameNotFoundException {
-        if (!look.custom.isEmpty()) {
-            JSONObject o = new JSONObject(look.custom);
-            switch (o.optString("type")) {
-                case "custom_icon_pack_icon2": case "custom_icon_pack_icon": {
-                    Pack p = pack(o.getString("icon_pack"));
-                    String name = o.optString("drawable");
-                    if (name.isEmpty()) {
-                        String c = o.has("icon") ? o.getString("icon") : o.optString("package") + "/" + o.optString("activity");
-                        ComponentName n = ComponentName.unflattenFromString(c);
-                        name = n == null ? "" : p.icons.getOrDefault(n.flattenToString(), "");
-                    }
-                    Drawable d = p.drawable(name);
-                    if (d != null) return render(d, look, px);
-                    break;
+    /** The icon the user picked for an item, or null; `own` is the item's usual one. */
+    Bitmap custom(Drawable own, Look look, int px) throws JSONException, PackageManager.NameNotFoundException {
+        if (look.custom.isEmpty()) return null;
+        JSONObject o = new JSONObject(look.custom);
+        switch (o.optString("type")) {
+            case "custom_icon_pack_icon2": case "custom_icon_pack_icon": {
+                Pack p = pack(o.getString("icon_pack"));
+                String name = o.optString("drawable");
+                if (name.isEmpty()) {
+                    String c = o.has("icon") ? o.getString("icon") : o.optString("package") + "/" + o.optString("activity");
+                    ComponentName n = ComponentName.unflattenFromString(c);
+                    name = n == null ? "" : p.icons.getOrDefault(n.flattenToString(), "");
                 }
-                case "default_icon": return render(a.getIcon(0), new Look(look.shape, "", "", "", ""), px);
-                case "force_themed_icon": return render(a.getIcon(0), new Look(look.shape, "tf", "", String.format("%06x%06x", look.fg & 0xFFFFFF, look.bg & 0xFFFFFF), ""), px);
-                case "adaptified_legacy_icon": return render(a.getIcon(0), new Look(look.shape, "a", "", "", ""), px);
-                case "custom_text_icon": return text(o.optString("text"), o.optInt("color"), look, px);
-                default: break;
+                Drawable d = p.drawable(name);
+                return d == null ? null : render(d, look, px);
             }
+            case "default_icon": return own == null ? null : render(own, new Look(look.shape, "", "", "", ""), px);
+            case "force_themed_icon": return own == null ? null : render(own, new Look(look.shape, "tf", "", String.format("%06x%06x", look.fg & 0xFFFFFF, look.bg & 0xFFFFFF), ""), px);
+            case "adaptified_legacy_icon": return own == null ? null : render(own, new Look(look.shape, "a", "", "", ""), px);
+            case "custom_text_icon": return text(o.optString("text"), o.optInt("color"), look, px);
+            default: return null;
         }
+    }
+
+    Bitmap app(LauncherActivityInfo a, Look look, int px) throws JSONException, PackageManager.NameNotFoundException {
+        Bitmap chosen = custom(a.getIcon(0), look, px);
+        if (chosen != null) return chosen;
         String component = a.getComponentName().flattenToString();
         if (!look.pack.isEmpty()) try {
             Pack p = pack(look.pack);
@@ -264,6 +269,36 @@ final class Icons {
         p.setColor(Color.luminance(bg) > 0.5 ? Color.BLACK : Color.WHITE);
         new Canvas(mark).drawText(s, px / 2f, px / 2f - (p.ascent() + p.descent()) / 2, p);
         return layers(new ColorDrawable(bg), new android.graphics.drawable.BitmapDrawable(context.getResources(), mark), 1, look, px);
+    }
+
+    /** A letter, day or symbol in a dark or light shade of a color, on the opposite shade. */
+    Bitmap sign(String text, int symbol, int rgb, Look look, int px) {
+        boolean dark = look.flags.contains("d");
+        int fg = tone(rgb, dark ? 90 : 10);
+        Bitmap mark = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(mark);
+        if (text.isEmpty()) {
+            Drawable d = context.getDrawable(symbol).mutate();
+            d.setTint(fg);
+            d.setBounds(px / 4, px / 4, px - px / 4, px - px / 4);
+            d.draw(c);
+        } else {
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setTextSize(px * 20 / 48f);
+            p.setColor(fg);
+            c.drawText(text, px / 2f, px / 2f - (p.ascent() + p.descent()) / 2, p);
+        }
+        return layers(new ColorDrawable(tone(rgb, dark ? 30 : 90)), new android.graphics.drawable.BitmapDrawable(context.getResources(), mark), 1, look, px);
+    }
+
+    Bitmap photo(Bitmap b, Look look, int px) { return layers(new ColorDrawable(0), new android.graphics.drawable.BitmapDrawable(context.getResources(), b), 1, look, px); }
+
+    /** The color at a lightness from 0 to 100. */
+    private static int tone(int rgb, float lightness) {
+        ColorSpace lab = ColorSpace.get(ColorSpace.Named.CIE_LAB);
+        Color c = Color.valueOf(0xFF000000 | rgb).convert(lab);
+        return Color.valueOf(lightness, c.green(), c.blue(), 1, lab).toArgb();
     }
 
     private static Path polygon(int sides, float px) {

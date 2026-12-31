@@ -41,8 +41,13 @@ pub fn Quark.button(q: Quark, mut v: ui.View<Msg>, key: str, label: str, tone: T
         .Text => (.Some(ui.Color.clear()), t.primary)
         .Danger => (.Some(color(t.error_container, 1.0)), t.on_error_container)
     }
-    let style = v.style(ui.Style { bg, pressed_bg: .Some(color(fg, 0.2)), color: .Some(color(fg, 1.0)), font: ui.Font { line_height: 40.0, ..Type.font(.Label) }, radius: 20.0, pad: ui.Insets.xy(18.0, 0.0) })
-    v.button_box(key, label, .Hug, .Fixed(40.0), style, move msg)
+    let style = v.style(ui.Style { bg, pressed_bg: .Some(color(fg, 0.2)), radius: 20.0 })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(40.0), align: .Center, pad: ui.Insets.xy(18.0, 0.0), style }) { mut v =>
+        let st = ink(mut v, .Label, fg)
+        v.text("t", label, st)
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
 }
 
 /// A round 48-point button with one of the old app's icons. `label` is what a screen reader says.

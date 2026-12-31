@@ -6,3 +6,4 @@ gesture_unavailable=This gesture needs Android's accessibility access, which Qua
 action_done=Done
 widget_all_day_events=All-day events
 widget_show_forecast=Show forecast
+menu_directions=Directions

@@ -51,7 +51,7 @@ pub enum ScaffoldMsg { Tap, Hold, OpenSearch, Clear, Menu, Wallpaper, Settings, 
 const LOOK: u32 = 101
 /// An Android action by its gesture name.
 const ACT_GLOBAL: u32 = 102
-const HAPTIC: u32 = 103
+pub const HAPTIC: u32 = 103
 
 const BAR_H: f32 = 56.0
 /// How far a pull or an action's swipe has to go in full.
@@ -63,7 +63,7 @@ pub fn Quark.scaffold_on(mut q: Quark, move m: ScaffoldMsg, mut _cmds: ui.Cmds<M
         .Tap => {
             if q.scaffold.now - q.scaffold.last_tap < 350_000_000 { q.scaffold.last_tap = 0; q.tapped("gesturesDoubleTap") } else { q.scaffold.last_tap = q.scaffold.now }
         }
-        .Hold => { q.call(HAPTIC, std.bytes.Bytes.new()); q.tapped("gesturesLongPress") }
+        .Hold => q.tapped("gesturesLongPress")
         .OpenSearch => q.scaffold_go(.Search)
         .Clear => { q.type_in("query", ""); q.search() }
         .Menu => q.scaffold.menu = !q.scaffold.menu
