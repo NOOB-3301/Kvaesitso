@@ -438,6 +438,16 @@ fn Quark.page_pad(q: Quark, bar: bool) -> ui.Insets {
     ui.Insets { left: 8.0 + q.edges.left, right: 8.0 + q.edges.right, top: q.edges.top + if low { 8.0 } else { room }, bottom: q.edges.bottom + q.filter_room() + if low { room } else { 8.0 } }
 }
 
+/// A page that scrolls below the status bar, never behind it. `at` learns the identity of its scroll.
+fn Quark.scroller(q: Quark, mut v: ui.View<Msg>, key: str, at: std.cell.Cell<u64>, bar: bool, body: |mut ui.View<Msg>, ui.Insets| -> ()) {
+    let pad = q.page_pad(bar)
+    pad.top -= q.edges.top
+    v.col("below", ui.Box { pad: ui.Insets { left: 0.0, top: q.edges.top, right: 0.0, bottom: 0.0 }, ..ui.Box.fill() }) { mut v =>
+        v.scroll(key, ui.Box.fill()) { mut v => body(mut v, pad) }
+        at.set(v.scope_id().child(key).bits)
+    }
+}
+
 fn Quark.home_draw(q: Quark, mut v: ui.View<Msg>) {
     v.rect("touch", ui.Box.fill())
     v.on_click(.Scaffold(.Tap))
@@ -446,13 +456,12 @@ fn Quark.home_draw(q: Quark, mut v: ui.View<Msg>) {
     let pad = q.page_pad(!q.bar_hidden())
     let room = std.num.max(q.height - pad.top - pad.bottom, 100.0)
     if q.prefs.flag("homeScreenWidgets") {
-        v.scroll("s", ui.Box.fill()) { mut v =>
+        q.scroller(mut v, "s", q.scaffold.home_scroll, !q.bar_hidden()) { mut v, pad =>
             v.col("in", ui.Box { gap: 8.0, pad }) { mut v =>
                 q.clock_draw(mut v, if q.prefs.flag("clockWidgetFillHeight") { room } else { 0.0 })
                 q.widgets_draw(mut v, 0)
             }
         }
-        q.scaffold.home_scroll.set(v.scope_id().child("s").bits)
         return
     }
     q.scaffold.home_scroll.set(0)
@@ -461,9 +470,9 @@ fn Quark.home_draw(q: Quark, mut v: ui.View<Msg>) {
 
 fn Quark.search_draw(q: Quark, mut v: ui.View<Msg>) {
     q.scaffold.actions_h.set(q.actions_height(mut v))
-    v.scroll("s", ui.Box.fill()) { mut v =>
+    q.scroller(mut v, "s", q.scaffold.page_scroll, true) { mut v, pad =>
         v.row("mid", ui.Box { justify: .Center }) { mut v =>
-            v.col("in", ui.Box { gap: 8.0, max_w: 916.0, min_h: q.height, justify: if q.prefs.flag("searchResultsReversed") { .End } else { .Start }, pad: q.page_pad(true) }) { mut v =>
+            v.col("in", ui.Box { gap: 8.0, max_w: 916.0, min_h: q.height - q.edges.top, justify: if q.prefs.flag("searchResultsReversed") { .End } else { .Start }, pad }) { mut v =>
                 if q.scaffold.show_filters { q.tools_filters(mut v); return }
                 if q.typed("query").trim().is_empty() { q.items_results(mut v); return }
                 let order = q.result_order()
@@ -479,16 +488,14 @@ fn Quark.search_draw(q: Quark, mut v: ui.View<Msg>) {
             }
         }
     }
-    q.scaffold.page_scroll.set(v.scope_id().child("s").bits)
 }
 
 fn Quark.widget_page_draw(q: Quark, mut v: ui.View<Msg>) {
-    v.scroll("s${q.scaffold.widget_page}", ui.Box.fill()) { mut v =>
+    q.scroller(mut v, "s${q.scaffold.widget_page}", q.scaffold.page_scroll, !q.bar_hidden()) { mut v, pad =>
         v.row("mid", ui.Box { justify: .Center }) { mut v =>
-            v.col("in", ui.Box { gap: 8.0, max_w: 916.0, min_h: q.height, pad: q.page_pad(!q.bar_hidden()) }) { mut v => q.widgets_draw(mut v, q.scaffold.widget_page) }
+            v.col("in", ui.Box { gap: 8.0, max_w: 916.0, min_h: q.height - q.edges.top, pad }) { mut v => q.widgets_draw(mut v, q.scaffold.widget_page) }
         }
     }
-    q.scaffold.page_scroll.set(v.scope_id().child("s${q.scaffold.widget_page}").bits)
 }
 
 /// The symbol of the action a swipe is about to run, filling up as it gets there.
@@ -601,6 +608,7 @@ test "swipes open pages and the opposite way closes them" {
 test "the drawer's own scroll is watched, so only its top closes it" {
     let q = Quark { width: 400.0, height: 800.0, page: .Search }
     q.loaded = true
+    q.edges.top = 40.0
     q.scaffold.over = .Search
     q.scaffold.swipe = .Up
     q.scaffold.at = 1.0
@@ -613,6 +621,7 @@ test "the drawer's own scroll is watched, so only its top closes it" {
     let _ = w.step(q, mut shell, ui.OutlineText {})
     let id = ui.Id { bits: q.scaffold.page_scroll.get() }
     if w.scroll_range_of(id) is .Some(r) { assert r.most > 800.0 } else { assert false }
+    if w.rect_of(id) is .Some(r) { assert r.y == 40.0 && r.h == 760.0 } else { assert false }
     let _ = q.scaffold_shown(w)
     assert q.scaffold.at_top && !q.scaffold.at_bottom
 }

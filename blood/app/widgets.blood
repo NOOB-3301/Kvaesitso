@@ -630,7 +630,7 @@ pub fn Quark.widgets_overlay(q: Quark, mut v: ui.View<Msg>) {
 pub fn Quark.widgets_shown(mut q: Quark, w: ui.Scene<Msg>) {
     while q.widgets.places.len() < q.widgets.all.len() { q.widgets.places.push(std.cell.Cell.new(0)) }
     let b = std.bytes.Bytes.new()
-    let top = if q.prefs.flag("searchBarBottom") || q.bar_hidden() { 0.0 } else { q.edges.top + BAR_H + 12.0 - q.scaffold.bar_away }
+    let top = if q.prefs.flag("searchBarBottom") || q.bar_hidden() { q.edges.top } else { q.edges.top + (BAR_H + 12.0) * (1.0 - q.scaffold.bar_away / BAR_H) }
     b.push_u32_le(std.num.max(top, 0.0).to_u32())
     if q.page != .Settings && !q.covered.get() {
         for i in 0..std.num.min(q.widgets.all.len(), q.widgets.places.len()) {
