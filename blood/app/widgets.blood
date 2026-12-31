@@ -1,22 +1,670 @@
 /// Widget pages: clock, music, calendar, notes, favorites and other apps' widgets.
+///
+/// Saved in `widgets.json` with the old database's type names and config JSON.
 namespace quark
 
-pub struct Widgets { stub: bool = false }
+pub struct Widget {
+    pub id: str
+    pub kind: str
+    pub config: str = "{}"
+    pub page: u64 = 0
+}
+
+pub struct Provider { pub key: str, pub label: str, pub app: str, pub w: u32, pub h: u32 }
+pub struct Agenda { pub key: str, pub day: str, pub time: str, pub title: str, pub place: str, pub color: u32 }
+pub struct Song { pub title: str = "", pub artist: str = "", pub album: str = "", pub art: str = "", pub playing: bool = false, pub at_ms: i64 = 0, pub length_ms: i64 = 0, pub read_ms: i64 = 0 }
+
+pub struct Widgets {
+    pub all: Vec<Widget> = []
+    /// Where each of `all` was last drawn, if it is another app's.
+    places: Vec<std.cell.Cell<u64>> = []
+    editing: bool = false
+    /// The page a new widget goes to while the picker is open.
+    picking: Option<u64> = .None
+    providers: Vec<Provider> = []
+    /// The widget whose settings are open.
+    config_of: str = ""
+    date: str = ""
+    short_date: str = ""
+    alarm: str = ""
+    /// Percent, or above 100 if there is no battery.
+    battery: u32 = 101
+    charging: bool = false
+    charge_minutes: u32 = 0
+    pub song: Song = Song {}
+    agenda: Vec<Agenda> = []
+    /// The last message about hosted widgets, to send only changes.
+    placed: Vec<u8> = []
+}
 
 @derive(Eq)
-pub enum WidgetsMsg { None }
+pub enum WidgetsMsg {
+    Edit, Pick(u64), ClosePicker, Add { kind: str, page: u64 }, AddHosted { key: str, page: u64 }, Remove(str), Move { id: str, up: bool }
+    Configure(str), CloseConfig, Toggle { id: str, name: str }, Grow { id: str, by: i64 }, Reconfigure(str)
+    Media(str), OpenClock, OpenDate, OpenEvent(str), NewEvent
+}
 
-pub fn Quark.widgets_on(mut q: Quark, move m: WidgetsMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.widgets.stub = true }
-pub fn Quark.widgets_load(mut q: Quark) { q.widgets.stub = false }
-pub fn Quark.widgets_receive(mut q: Quark, _code: u32, mut _r: Reader) { q.widgets.stub = false }
-pub fn Quark.widgets_edited(mut q: Quark, _name: str) { q.widgets.stub = false }
-/// Pop-ups, sheets and dialogs, drawn over everything else.
-pub fn Quark.widgets_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
+// To Java
+const WATCH: u32 = 600
+const PLACE: u32 = 602
+const LIST: u32 = 610
+const ADD: u32 = 611
+const REMOVE: u32 = 612
+const CONFIGURE: u32 = 613
+const MEDIA: u32 = 614
+const EVENT: u32 = 615
+// From Java
+const STATUS: u32 = 600
+const SONG: u32 = 601
+const AGENDA: u32 = 604
+const PROVIDERS: u32 = 610
+const ADDED: u32 = 611
+
+pub fn Quark.widgets_load(mut q: Quark) {
+    q.widgets.all = []
+    if q.files.lookup("widgets.json") is .Some(text) {
+        for e in json_elements(text) {
+            q.widgets.all.push(Widget { id: json_text(json_get(e, "id")), kind: json_text(json_get(e, "type")), config: json_get(e, "config"), page: json_int(e, "page").to_u64() })
+        }
+    } else {
+        for kind in ["weather", "music", "calendar"] { q.widgets.all.push(Widget { id: kind.clone(), kind: kind.clone() }) }
+    }
+    for i in 0..q.widgets.all.len() {
+        if q.widgets.all[i].kind != "notes" { continue }
+        let (name, text) = ("widgets:note:${q.widgets.all[i].id}", json_text(json_get(q.widgets.all[i].config, "storedText")))
+        q.note_field(name, text)
+    }
+    q.watch()
+}
+
+fn Quark.note_field(mut q: Quark, name: str, text: str) {
+    q.set_field(name, ui.android.Editor { keyboard: .Message, action: .Newline, height: 96.0, max_height: 400.0, size: 15.0 })
+    q.type_in(name, text)
+}
+
+/// Tells Java what to keep up to date.
+pub fn Quark.watch(mut q: Quark) {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(if q.prefs.flag("clockWidgetShowSeconds") { 1 } else { 0 })
+    q.call(WATCH, move b)
+}
+
+fn Quark.widgets_save(mut q: Quark) {
+    let out = "["
+    for w in q.widgets.all {
+        if out.len() > 1 { out.push(",") }
+        out.push("{\"id\":${json_quote(w.id)},\"type\":${json_quote(w.kind)},\"page\":${w.page},\"config\":${w.config}}")
+    }
+    out.push("]")
+    q.save("widgets.json", out)
+}
+
+pub fn Quark.widgets_receive(mut q: Quark, code: u32, mut r: Reader) {
+    if code == STATUS {
+        q.system.now_ms = r.i64()
+        q.widgets.date = r.text()
+        q.widgets.short_date = r.text()
+        q.widgets.alarm = r.text()
+        q.widgets.battery = r.u32()
+        q.widgets.charging = r.u32() == 1
+        q.widgets.charge_minutes = r.u32()
+    } else if code == SONG {
+        let (title, artist, album, art) = (r.text(), r.text(), r.text(), r.text())
+        q.widgets.song = Song { title, artist, album, art, playing: r.u32() == 1, at_ms: r.i64(), length_ms: r.i64(), read_ms: r.i64() }
+    } else if code == AGENDA {
+        q.widgets.agenda = []
+        while r.more() {
+            let (key, day, time, title, place) = (r.text(), r.text(), r.text(), r.text(), r.text())
+            q.widgets.agenda.push(Agenda { key, day, time, title, place, color: r.u32() & 0xFFFFFFu32 })
+        }
+    } else if code == PROVIDERS {
+        q.widgets.providers = []
+        while r.more() {
+            let (key, label, app) = (r.text(), r.text(), r.text())
+            q.widgets.providers.push(Provider { key, label, app, w: r.u32(), h: r.u32() })
+        }
+    } else if code == ADDED {
+        let (id, height, page) = (r.u32(), r.u32(), r.u32())
+        q.widgets.all.push(Widget { id: "host$id", kind: "appwidget", config: "{\"widgetId\":$id,\"height\":$height}", page: page.to_u64() })
+        q.widgets_save()
+    }
+}
+
+fn Widgets.drop_at(mut w: Widgets, ix: u64) {
+    let kept: Vec<Widget> = []
+    for i in 0..w.all.len() { if i != ix { kept.push(w.all[i].clone()) } }
+    w.all = kept
+}
+
+fn Quark.widget_ix(q: Quark, id: str) -> Option<u64> {
+    for i in 0..q.widgets.all.len() { if q.widgets.all[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// A raw JSON object with one member replaced.
+pub fn json_with(object: str, name: str, value: str) -> str {
+    let out = "{"
+    for m in json_members(object) {
+        let (n, v) = m
+        if n == name { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push("${json_quote(n)}:$v")
+    }
+    if out.len() > 1 { out.push(",") }
+    out.push("${json_quote(name)}:$value}")
+    out
+}
+
+fn Widget.flag(w: Widget, name: str, otherwise: bool) -> bool {
+    let v = json_get(w.config, name)
+    if v == "null" { otherwise } else { v == "true" }
+}
+
+pub fn Quark.widgets_on(mut q: Quark, move m: WidgetsMsg, mut _cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Edit => q.widgets.editing = !q.widgets.editing
+        .Pick(page) => { q.widgets.picking = .Some(page); q.call(LIST, std.bytes.Bytes.new()) }
+        .ClosePicker => q.widgets.picking = .None
+        .Add { kind, page } => {
+            let id = "$kind-${q.system.now_ms}-${q.widgets.all.len()}"
+            if kind == "notes" { q.note_field("widgets:note:$id", "") }
+            q.widgets.all.push(Widget { id, kind, page })
+            q.widgets.picking = .None
+            q.widgets_save()
+        }
+        .AddHosted { key, page } => {
+            q.widgets.picking = .None
+            let b = std.bytes.Bytes.new()
+            put_text(mut b, key)
+            b.push_u32_le(page.to_u32())
+            q.call(ADD, move b)
+        }
+        .Remove(id) => {
+            q.widgets.config_of = ""
+            if q.widget_ix(id) is .Some(i) {
+                let w = q.widgets.all[i].clone()
+                q.widgets.drop_at(i)
+                if w.kind == "appwidget" { q.hosted(REMOVE, w) }
+                let _ = q.fields.remove("widgets:note:${w.id}")
+                q.widgets_save()
+            }
+        }
+        .Move { id, up } => {
+            if q.widget_ix(id) is .Some(i) {
+                let page = q.widgets.all[i].page
+                let to = i
+                if up { for k in 0..i { if q.widgets.all[k].page == page { to = k } } }
+                else { for k in i + 1..q.widgets.all.len() { if q.widgets.all[k].page == page { to = k; break } } }
+                if to != i { let (a, b) = (q.widgets.all[i].clone(), q.widgets.all[to].clone()); q.widgets.all[to] = a; q.widgets.all[i] = b; q.widgets_save() }
+            }
+        }
+        .Configure(id) => q.widgets.config_of = id
+        .CloseConfig => q.widgets.config_of = ""
+        .Toggle { id, name } => {
+            if q.widget_ix(id) is .Some(i) {
+                let on = q.widgets.all[i].flag(name, name != "interactiveProgressBar" && name != "borderless")
+                q.widgets.all[i].config = json_with(q.widgets.all[i].config, name, if on { "false" } else { "true" })
+                q.widgets_save()
+            }
+        }
+        .Grow { id, by } => {
+            if q.widget_ix(id) is .Some(i) {
+                let h = std.num.clamp(json_int(q.widgets.all[i].config, "height") + by, 48, 1200)
+                q.widgets.all[i].config = json_with(q.widgets.all[i].config, "height", "$h")
+                q.widgets_save()
+            }
+        }
+        .Reconfigure(id) => { if q.widget_ix(id) is .Some(i) { let w = q.widgets.all[i].clone(); q.hosted(CONFIGURE, w) } }
+        .Media(what) => { let b = std.bytes.Bytes.new(); put_text(mut b, what); q.call(MEDIA, move b) }
+        .OpenClock => q.intent("android.intent.action.SHOW_ALARMS", "", "")
+        .OpenDate => q.intent("android.intent.action.VIEW", "content://com.android.calendar/time/${q.system.now_ms}", "")
+        .OpenEvent(key) => { let b = std.bytes.Bytes.new(); put_text(mut b, key); q.call(EVENT, move b) }
+        .NewEvent => q.intent("android.intent.action.INSERT", "content://com.android.calendar/events", "")
+    }
+}
+
+fn Quark.hosted(mut q: Quark, code: u32, w: Widget) {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(json_int(w.config, "widgetId").to_u32())
+    q.call(code, move b)
+}
+
+pub fn Quark.widgets_edited(mut q: Quark, name: str) {
+    if !name.starts_with("widgets:note:") { return }
+    let text = q.typed(name)
+    if q.widget_ix(name[13..].clone()) is .Some(i) {
+        q.widgets.all[i].config = json_with(q.widgets.all[i].config, "storedText", json_quote(text))
+        q.widgets_save()
+    }
+}
+
 /// Closes this feature's topmost overlay or inner screen; false if there was none.
-pub fn Quark.widgets_back(mut _q: Quark) -> bool { false }
-/// The clock at the home page, `h` points high.
-pub fn Quark.clock_draw(_q: Quark, mut _v: ui.View<Msg>, _h: f32) {}
+pub fn Quark.widgets_back(mut q: Quark) -> bool {
+    if !q.widgets.config_of.is_empty() { q.widgets.config_of = ""; return true }
+    if q.widgets.picking is .Some(_) { q.widgets.picking = .None; return true }
+    if q.widgets.editing && q.page == .Widgets { q.widgets.editing = false; return true }
+    false
+}
+
+// Clock
+
+/// The color of text straight on the wallpaper.
+fn Quark.wall_ink(q: Quark) -> u32 {
+    let dark = match q.prefs.text("clockWidgetColors") { "Dark" => true, "Light" => false, _ => q.system.wallpaper_is_light }
+    if dark { 0x1C1B1Fu32 } else { 0xFFFFFFu32 }
+}
+
+fn Quark.clock_ink(q: Quark) -> u32 {
+    let wall = q.wall_ink()
+    if !q.prefs.flag("clockWidgetUseThemeColor") { return wall }
+    let t = q.theme
+    if wall == 0xFFFFFFu32 { if t.dark { t.on_primary_container } else { t.primary_container } } else if t.dark { t.primary_container } else { t.primary }
+}
+
+/// Hours, minutes, seconds now.
+fn Quark.clock_now(q: Quark) -> (u64, u64, u64) {
+    let s = (q.system.now_ms / 1000 + q.system.zone_offset_s.to_i64()) % 86400
+    let day = (if s < 0 { s + 86400 } else { s }).to_u64()
+    (day / 3600, day / 60 % 60, day % 60)
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn Quark.shown_hour(q: Quark, h: u64) -> u64 {
+    let day = match q.prefs.text("localeTimeFormat") { "TwelveHour" => false, "TwentyFourHour" => true, _ => q.system.hour24 }
+    if day { h } else if h % 12 == 0 { 12 } else { h % 12 }
+}
+
+/// The clock at the home page, `h` points high; 0 for as high as it needs.
+pub fn Quark.clock_draw(q: Quark, mut v: ui.View<Msg>, h: f32) {
+    let p = q.prefs
+    let compact = p.flag("clockWidgetCompact")
+    let justify: ui.Justify = match p.text("clockWidgetAlignment") { "Top" => .Start, "Center" => .Center, _ => .End }
+    v.col("clock", ui.Box { h: if h > 0.0 { .Fixed(h) } else { .Hug }, justify, align: .Center, gap: 8.0, pad: ui.Insets.xy(if compact { 8.0 } else { 24.0 }, 16.0) }) { mut v =>
+        if compact {
+            v.row("c", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+                v.col("parts", ui.Box { gap: 4.0 }) { mut v => q.clock_parts(mut v, true) }
+                if p.text("clockWidgetStyle2") != "Empty" {
+                    let bar = v.style(ui.Style { bg: .Some(color(q.wall_ink(), 1.0)) })
+                    v.rect("line", ui.Box { style: bar, ..ui.Box.fixed(2.0, 56.0) })
+                    q.clock_face(mut v, true)
+                }
+            }
+        } else {
+            q.clock_face(mut v, false)
+            v.col("parts", ui.Box { align: .Center, gap: 4.0 }) { mut v => q.clock_parts(mut v, false) }
+        }
+        if p.flag("homeScreenDock") { q.favorites_draw(mut v, "dock", std.num.max(p.int("homeScreenDockRows"), 1).to_u64()) }
+    }
+}
+
+pub fn Quark.clock_face(q: Quark, mut v: ui.View<Msg>, compact: bool) {
+    let (h24, m, s) = q.clock_now()
+    let h = q.shown_hour(h24)
+    let ink = q.clock_ink()
+    let seconds = q.prefs.flag("clockWidgetShowSeconds") && !compact
+    v.col("face", ui.Box { w: .Hug, align: .Center }) { mut v =>
+        match q.prefs.text("clockWidgetStyle2") {
+            "Empty" => {}
+            "Digital2" => {
+                let st = v.style(ui.Style { color: .Some(color(ink, 1.0)), font: ui.Font { line_height: if compact { 48.0 } else { 80.0 }, align: .Center, ..ui.Font.sized(if compact { 40.0 } else { 72.0 }, ui.FACE_REGULAR) } })
+                v.text("t", if seconds { "$h:${two(m)}:${two(s)}" } else { "$h:${two(m)}" }, st)
+            }
+            "Analog" => q.hands(mut v, compact, h24, m, s, seconds)
+            "Orbit" => q.orbit(mut v, compact, h, h24, m)
+            "Binary" => q.bits(mut v, if q.system.hour24 { 5 } else { 4 }, h, m, s, seconds)
+            "Segment" => q.segments(mut v, compact, h, m)
+            _ => {
+                let size: f32 = if compact { 48.0 } else { 100.0 }
+                let st = v.style(ui.Style { color: .Some(color(ink, 1.0)), font: ui.Font { line_height: size * 0.8, align: .Center, ..ui.Font.sized(size, FACE_CLOCK) } })
+                if compact { v.text("t", "${two(h)} ${two(m)}", st) }
+                else {
+                    v.text("h", two(h), st)
+                    v.text("m", two(m), st)
+                    if seconds {
+                        let small = v.style(ui.Style { color: .Some(color(ink, 1.0)), font: ui.Font { line_height: 60.0, align: .Center, ..ui.Font.sized(60.0, FACE_CLOCK) } })
+                        v.text("s", two(s), small)
+                    }
+                }
+            }
+        }
+    }
+    v.on_click(.Widgets(.OpenClock))
+    v.describe_label("$h:${two(m)}")
+}
+
+/// A point `r` from the middle, `turn` of a full circle clockwise from the top.
+fn on_dial(mid: f32, r: f32, turn: f32) -> ui.canvas.Pt {
+    let a = turn * 6.2831853
+    ui.canvas.Pt { x: mid + r * std.f32.sin(a), y: mid - r * std.f32.cos(a) }
+}
+
+fn Quark.hands(q: Quark, mut v: ui.View<Msg>, compact: bool, h: u64, m: u64, s: u64, seconds: bool) {
+    let size: f32 = if compact { 56.0 } else { 160.0 }
+    let w: f32 = if compact { 4.0 } else { 8.0 }
+    let ink = color(q.clock_ink(), 1.0)
+    let other = color(q.wall_ink() ^ 0xFFFFFFu32, 1.0)
+    let ticks = q.prefs.member("clockWidgetAnalog", "showTicks") == "true"
+    let (hour, minute, second) = (h.to_f32() / 12.0 + m.to_f32() / 720.0, m.to_f32() / 60.0 + s.to_f32() / 3600.0, s.to_f32() / 60.0)
+    v.canvas_static("dial", ui.Size { w: size, h: size }) { mut c =>
+        let mid = size / 2.0
+        let o = ui.canvas.Pt { x: mid, y: mid }
+        if ticks { for i in 0..12u64 { let t = i.to_f32() / 12.0; c.line(on_dial(mid, mid * 0.9, t), on_dial(mid, mid * 0.98, t), ui.canvas.StrokeStyle { width: w * 0.75, ink: other, caps: 1 }) } }
+        c.line(o, on_dial(mid, mid * 0.5, hour), ui.canvas.StrokeStyle { width: w, ink, caps: 1 })
+        c.line(o, on_dial(mid, mid * 0.8, minute), ui.canvas.StrokeStyle { width: w, ink, caps: 1 })
+        if seconds { c.line(o, on_dial(mid, mid * 0.9, second), ui.canvas.StrokeStyle { width: w / 2.0, ink, caps: 1 }) }
+        c.arc(o, w * 0.75, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: w * 1.5, ink: other })
+    }
+}
+
+/// The minute circling the hour.
+fn Quark.orbit(q: Quark, mut v: ui.View<Msg>, compact: bool, shown: u64, h: u64, m: u64) {
+    let size: f32 = if compact { 64.0 } else { 192.0 }
+    let (big, small) = (size * 0.42, size * 0.24)
+    let mid = size / 2.0
+    let ink = q.clock_ink()
+    let ring = color(ink, 0.35)
+    let at = on_dial(mid, mid - small / 2.0, m.to_f32() / 60.0)
+    let hour = on_dial(mid, size * 0.06, h.to_f32() / 12.0)
+    v.stack("orbit", ui.Box.fixed(size, size)) { mut v =>
+        v.canvas_static("ring", ui.Size { w: size, h: size }) { mut c => c.arc(ui.canvas.Pt { x: mid, y: mid }, mid - small / 2.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 2.0, ink: ring }) }
+        for part in [(0u64, big, hour.x, hour.y, "$shown"), (1u64, small, at.x, at.y, two(m))] {
+            let (ix, d, x, y, text) = part
+            v.col_ix(ix, ui.Box { pad: ui.Insets { left: x - d / 2.0, top: y - d / 2.0, right: 0.0, bottom: 0.0 }, ..ui.Box.fixed(size, size) }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(color(ink, 1.0)), color: .Some(color(q.wall_ink() ^ 0xFFFFFFu32, 1.0)), radius: d / 2.0, font: ui.Font { align: .Center, line_height: d, ..ui.Font.sized(d * 0.5, FACE_MEDIUM) } })
+                v.text_box("t", text, .Fixed(d), .Fixed(d), st)
+            }
+        }
+    }
+}
+
+fn Quark.bits(q: Quark, mut v: ui.View<Msg>, hour_bits: u64, h: u64, m: u64, s: u64, seconds: bool) {
+    let on = v.style(ui.Style { bg: .Some(color(q.clock_ink(), 1.0)) })
+    let off = v.style(ui.Style { bg: .Some(color(q.wall_ink(), 0.45)) })
+    v.col("bits", ui.Box { w: .Hug, gap: 8.0, align: .End, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+        for r in 0..(if seconds { 2u64 } else { 1u64 }) {
+            v.row_ix(r, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                let groups: [(u64, u64); 2] = if r == 0 { [(h, hour_bits), (m, 6)] } else { [(0, 0), (s, 6)] }
+                for g in 0..2u64 {
+                    let (n, count) = groups[g]
+                    for i in 0..count { v.rect("b$g$i", ui.Box { style: if (n >> (count - 1 - i) & 1) == 1 { on } else { off }, ..ui.Box.fixed(12.0, 12.0) }) }
+                    if g == 0 && count > 0 { v.spacer("gap", .Fixed(8.0), .Fixed(12.0)) }
+                }
+            }
+        }
+    }
+}
+
+fn Quark.segments(q: Quark, mut v: ui.View<Msg>, compact: bool, h: u64, m: u64) {
+    let unit: f32 = if compact { 8.0 } else { 22.0 }
+    let on = color(q.clock_ink(), 1.0)
+    let off = color(q.wall_ink(), 0.15)
+    // Which of the seven bars (top, upper left, upper right, middle, lower left, lower right, bottom) each digit lights.
+    let lit: [u32; 10] = [0b1110111, 0b0010010, 0b1011101, 0b1011011, 0b0111010, 0b1101011, 0b1101111, 0b1010010, 0b1111111, 0b1111011]
+    let digits: [u64; 4] = [h / 10, h % 10, m / 10, m % 10]
+    v.canvas_static("seg", ui.Size { w: unit * 13.0, h: unit * 5.2 }) { mut c =>
+        for d in 0..4u64 {
+            let x = unit * (0.6 + d.to_f32() * 3.0 + if d > 1 { 1.0 } else { 0.0 })
+            let bars: [(f32, f32, f32, f32); 7] = [(0.0, 0.0, 2.0, 0.0), (0.0, 0.0, 0.0, 2.0), (2.0, 0.0, 2.0, 2.0), (0.0, 2.0, 2.0, 2.0), (0.0, 2.0, 0.0, 4.0), (2.0, 2.0, 2.0, 4.0), (0.0, 4.0, 2.0, 4.0)]
+            for i in 0..7u64 {
+                let (x0, y0, x1, y1) = bars[i]
+                // A little short at both ends, so neighbours do not touch.
+                let (sx, sy): (f32, f32) = if y0 == y1 { (0.22, 0.0) } else { (0.0, 0.22) }
+                let ink = if (lit[digits[d]] >> (6 - i).to_u32() & 1) == 1 { on } else { off }
+                c.line(ui.canvas.Pt { x: x + (x0 + sx) * unit, y: (y0 + sy + 0.6) * unit }, ui.canvas.Pt { x: x + (x1 - sx) * unit, y: (y1 - sy + 0.6) * unit }, ui.canvas.StrokeStyle { width: unit * 0.32, ink, caps: 1 })
+            }
+        }
+        for y in [1.6f32, 3.6f32] { c.arc(ui.canvas.Pt { x: unit * 6.4, y: y * unit }, unit * 0.1, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: unit * 0.2, ink: on }) }
+    }
+}
+
+/// What the clock shows below the time: the most urgent of music, battery and alarm, else the date.
+fn Quark.clock_parts(q: Quark, mut v: ui.View<Msg>, compact: bool) {
+    let p = q.prefs
+    let w = q.widgets
+    let ink = q.wall_ink()
+    let st = v.style(ui.Style { color: .Some(color(ink, 1.0)), font: Type.font(.TitleSmall) })
+    if p.flag("clockWidgetDatePart") {
+        v.text("date", if compact { w.short_date } else { w.date }, st)
+        v.on_click(.Widgets(.OpenDate))
+    }
+    if p.flag("clockWidgetAlarmPart") && !w.alarm.is_empty() {
+        v.row("alarm", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v => q.icon(mut v, "i", "alarm_24px", 20.0, ink); v.text("t", w.alarm, st) }
+        v.on_click(.Widgets(.OpenClock))
+    }
+    let battery = p.text("clockWidgetBatteryPart2")
+    if w.battery <= 100 && battery != "Hide" && (w.charging || w.battery <= 15 || battery == "Always") {
+        v.row("battery", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let step = std.num.min(w.battery / 15, 6)
+            q.icon(mut v, "i", if w.charging { "battery_charging_full_24px" } else if w.battery >= 98 { "battery_full_24px" } else { "battery_${step}_bar_24px" }, 20.0, ink)
+            v.text("t", "${w.battery} %", st)
+            if w.charging { v.text("c", q.t("battery_part_charging"), st) }
+        }
+    }
+    if p.flag("clockWidgetMusicPart") && w.song.playing {
+        v.row("music", ui.Box { w: .Hug, max_w: 320.0, gap: 4.0, align: .Center }) { mut v =>
+            q.icon_button(mut v, "prev", "skip_previous_24px", q.t("music_widget_previous_track"), ink, .Widgets(.Media("previous")))
+            q.icon_button(mut v, "play", "pause_24px", q.t("music_widget_pause"), ink, .Widgets(.Media("toggle")))
+            q.icon_button(mut v, "next", "skip_next_24px", q.t("music_widget_next_track"), ink, .Widgets(.Media("next")))
+        }
+        v.text("song", w.song.title, st)
+        v.on_click(.Widgets(.Media("open")))
+    }
+}
+
+// Pages
+
+fn Quark.widget_name(q: Quark, w: Widget) -> str {
+    match w.kind {
+        "weather" => q.t("widget_name_weather"), "calendar" => q.t("widget_name_calendar"), "music" => q.t("widget_name_music")
+        "favorites" => q.t("widget_name_apps"), "notes" => q.t("widget_name_notes"), _ => q.t("widget_pick_widget")
+    }
+}
+
 /// One page of widgets, inside the scaffold's scroll view.
-pub fn Quark.widgets_draw(_q: Quark, mut _v: ui.View<Msg>, _page: u64) {}
-/// After every drawn frame: tells Java where hosted widgets are.
-pub fn Quark.widgets_shown(mut _q: Quark, _w: ui.Scene<Msg>) {}
+pub fn Quark.widgets_draw(q: Quark, mut v: ui.View<Msg>, page: u64) {
+    for p in 0..q.widgets.places.len() { q.widgets.places[p].set(0) }
+    for ix in 0..q.widgets.all.len() {
+        let w = q.widgets.all[ix]
+        if w.page != page { continue }
+        let bare = w.kind == "appwidget" && !w.flag("background", true)
+        if bare && !q.widgets.editing { v.col(w.id, ui.Box {}) { mut v => q.widget_body(mut v, w, ix) } }
+        else {
+            q.card(mut v, w.id) { mut v =>
+                if q.widgets.editing {
+                    v.row("head", ui.Box { align: .Center, pad: ui.Insets { left: 16.0, top: 4.0, right: 4.0, bottom: 4.0 } }) { mut v =>
+                        line(mut v, "name", q.widget_name(w), .TitleSmall, q.theme.on_surface)
+                        q.icon_button(mut v, "up", "keyboard_arrow_up_24px", q.t("menu_move_up"), q.theme.on_surface_variant, .Widgets(.Move { id: w.id.clone(), up: true }))
+                        q.icon_button(mut v, "down", "keyboard_arrow_down_24px", q.t("menu_move_down"), q.theme.on_surface_variant, .Widgets(.Move { id: w.id.clone(), up: false }))
+                        q.icon_button(mut v, "set", "tune_24px", q.t("settings"), q.theme.on_surface_variant, .Widgets(.Configure(w.id.clone())))
+                        q.icon_button(mut v, "del", "delete_24px", q.t("widget_action_remove"), q.theme.error, .Widgets(.Remove(w.id.clone())))
+                    }
+                }
+                q.widget_body(mut v, w, ix)
+            }
+        }
+    }
+    if q.widgets.editing || q.prefs.flag("widgetsEditButton") {
+        v.row("edit", ui.Box { justify: .Center, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+            if q.widgets.editing { q.button(mut v, "add", q.t("widget_add_widget"), .Filled, .Widgets(.Pick(page))) }
+            q.button(mut v, "edit", if q.widgets.editing { q.t("action_done") } else { q.t("menu_edit_widgets") }, .Tonal, .Widgets(.Edit))
+        }
+    }
+}
+
+fn Quark.widget_body(q: Quark, mut v: ui.View<Msg>, w: Widget, ix: u64) {
+    match w.kind {
+        "weather" => q.weather_draw(mut v)
+        "music" => q.music_draw(mut v)
+        "calendar" => q.calendar_draw(mut v, w)
+        "favorites" => q.favorites_draw(mut v, "favs", 0)
+        "notes" => v.col("note", ui.Box { pad: ui.Insets.xy(8.0, 4.0) }) { mut v => q.field(mut v, "widgets:note:${w.id}", q.t("widget_name_notes"), ui.Style { bg: .Some(color(q.theme.surface_container, 1.0)), color: .Some(color(q.theme.on_surface, 1.0)), pad: ui.Insets.all(8.0) }) }
+        "appwidget" => {
+            let inset: f32 = if w.flag("borderless", false) { 0.0 } else { 8.0 }
+            v.col("host", ui.Box { pad: ui.Insets.all(inset) }) { mut v =>
+                v.rect("at", ui.Box { w: .Fill, h: .Fixed(json_int(w.config, "height").to_f32()) })
+                if ix < q.widgets.places.len() { q.widgets.places[ix].set(v.last_id().bits) }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn Quark.music_draw(q: Quark, mut v: ui.View<Msg>) {
+    let t = q.theme
+    let s = q.widgets.song.clone()
+    if !q.can("notifications") {
+        v.col("ask", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            words(mut v, "t", q.t("missing_permission_music_widget"), .Body, t.on_surface)
+            q.button(mut v, "b", q.t("grant_permission"), .Tonal, .Widgets(.Media("ask")))
+        }
+        return
+    }
+    v.row("music", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.col("t", ui.Box { gap: 4.0 }) { mut v =>
+            line(mut v, "a", if s.title.is_empty() { q.t("music_widget_no_data") } else { s.title }, .TitleSmall, t.on_surface)
+            if !s.artist.is_empty() { line(mut v, "b", s.artist, .BodySmall, t.on_surface_variant) }
+            if s.length_ms > 0 {
+                let at = s.at_ms + if s.playing { std.num.max(q.system.now_ms - s.read_ms, 0) } else { 0 }
+                let part = std.num.clamp(at.to_f32() / s.length_ms.to_f32(), 0.0, 1.0)
+                let track = v.style(ui.Style { bg: .Some(color(t.secondary_container, 1.0)), radius: 2.0, clip_children: true })
+                v.canvas_static_styled("bar", ui.Size { w: std.num.max(q.width - 160.0, 60.0), h: 4.0 }, track) { mut c =>
+                    c.line(ui.canvas.Pt { x: 0.0, y: 2.0 }, ui.canvas.Pt { x: std.num.max(q.width - 160.0, 60.0) * part, y: 2.0 }, ui.canvas.StrokeStyle { width: 4.0, ink: color(t.primary, 1.0) })
+                }
+            }
+            v.row("keys", ui.Box {}) { mut v =>
+                q.icon_button(mut v, "prev", "skip_previous_24px", q.t("music_widget_previous_track"), t.on_surface, .Widgets(.Media("previous")))
+                q.icon_button(mut v, "play", if s.playing { "pause_24px" } else { "play_arrow_24px" }, q.t(if s.playing { "music_widget_pause" } else { "music_widget_play" }), t.on_surface, .Widgets(.Media("toggle")))
+                q.icon_button(mut v, "next", "skip_next_24px", q.t("music_widget_next_track"), t.on_surface, .Widgets(.Media("next")))
+            }
+        }
+        if s.art.is_empty() { q.icon(mut v, "art", "music_note_48px", 48.0, t.secondary) } else { q.image(mut v, "art", s.art, 88.0, 88.0, t.shape_s) }
+        v.on_click(.Widgets(.Media("open")))
+        v.describe_label(q.t("music_widget_open_player"))
+    }
+}
+
+fn Quark.calendar_draw(q: Quark, mut v: ui.View<Msg>, w: Widget) {
+    let t = q.theme
+    if !q.can("calendar") {
+        v.col("ask", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            words(mut v, "t", q.t("missing_permission_calendar_widget"), .Body, t.on_surface)
+            q.button(mut v, "b", q.t("grant_permission"), .Tonal, .Widgets(.Media("ask_calendar")))
+        }
+        return
+    }
+    v.col("agenda", ui.Box { gap: 2.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            line(mut v, "d", q.widgets.date, .TitleSmall, t.on_surface)
+            q.icon_button(mut v, "new", "add_24px", q.t("calendar_widget_create_event"), t.on_surface_variant, .Widgets(.NewEvent))
+            q.icon_button(mut v, "open", "event_24px", q.t("calendar_widget_open_calendar"), t.on_surface_variant, .Widgets(.OpenDate))
+        }
+        let shown: u64 = 0
+        let most = std.num.max(json_int(w.config, "upcomingEventsCount"), 3).to_u64() + 2
+        let day = ""
+        for e in q.widgets.agenda {
+            if shown >= most { break }
+            if e.time.is_empty() && !w.flag("allDayEvents", true) { continue }
+            if e.day != day { day = e.day.clone(); v.row("d$day", ui.Box { pad: ui.Insets { left: 4.0, top: 8.0, right: 4.0, bottom: 2.0 } }) { mut v => line(mut v, "t", day, .LabelSmall, t.primary) } }
+            shown += 1
+            let press = v.style(ui.Style { radius: t.shape_s, pressed_bg: .Some(color(t.on_surface, 0.1)) })
+            v.row(e.key, ui.Box { min_h: 48.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(4.0, 6.0), style: press }) { mut v =>
+                let mark = v.style(ui.Style { bg: .Some(color(e.color, 1.0)), radius: 2.0 })
+                v.rect("c", ui.Box { style: mark, ..ui.Box.fixed(4.0, 32.0) })
+                v.col("t", ui.Box {}) { mut v =>
+                    line(mut v, "a", e.title, .Body, t.on_surface)
+                    let sub = if e.place.is_empty() { e.time.clone() } else if e.time.is_empty() { e.place.clone() } else { "${e.time} · ${e.place}" }
+                    if !sub.is_empty() { line(mut v, "b", sub, .BodySmall, t.on_surface_variant) }
+                }
+            }
+            v.on_click(.Widgets(.OpenEvent(e.key.clone())))
+            v.describe_label(e.title)
+        }
+        if shown == 0 { v.row("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => words(mut v, "t", q.t("calendar_widget_no_events"), .Body, t.on_surface_variant) } }
+    }
+}
+
+/// Pop-ups, sheets and dialogs, drawn over everything else.
+pub fn Quark.widgets_overlay(q: Quark, mut v: ui.View<Msg>) {
+    if q.widgets.picking is .Some(page) {
+        q.sheet(mut v, "pick", q.t("widget_add_widget"), .Widgets(.ClosePicker)) { mut v =>
+            for k in [("weather", "light_mode_24px", "widget_name_weather"), ("music", "music_note_24px", "widget_name_music"), ("calendar", "calendar_today_24px", "widget_name_calendar"), ("favorites", "apps_24px", "widget_name_apps"), ("notes", "sticky_note_2_24px", "widget_name_notes")] {
+                q.pref_row(mut v, k.0, k.1, q.t(k.2), "", .Widgets(.Add { kind: k.0.clone(), page }))
+            }
+            let app = ""
+            for p in q.widgets.providers {
+                if p.app != app { app = p.app.clone(); q.heading(mut v, "h${p.key}", app) }
+                q.pref_row(mut v, p.key, "widgets_24px", p.label, "${p.w} × ${p.h} dp", .Widgets(.AddHosted { key: p.key.clone(), page }))
+            }
+        }
+    }
+    if q.widgets.config_of.is_empty() { return }
+    if q.widget_ix(q.widgets.config_of) is .Some(i) {
+        let w = q.widgets.all[i]
+        q.sheet(mut v, "conf", q.widget_name(w), .Widgets(.CloseConfig)) { mut v =>
+            let flags: [(str, str, bool); 2] = match w.kind {
+                "weather" => [("showForecast", "widget_show_forecast", true), ("", "", true)]
+                "music" => [("interactiveProgressBar", "music_widget_interactive_progress_bar", false), ("", "", true)]
+                "calendar" => [("allDayEvents", "widget_all_day_events", true), ("", "", true)]
+                "appwidget" => [("background", "widget_config_appwidget_background", true), ("borderless", "widget_config_appwidget_borderless", false)]
+                _ => [("", "", true), ("", "", true)]
+            }
+            for f in flags { if !f.0.is_empty() { q.switch_row(mut v, f.0, "", q.t(f.1), "", w.flag(f.0, f.2), .Widgets(.Toggle { id: w.id.clone(), name: f.0.clone() })) } }
+            if w.kind == "appwidget" {
+                v.row("size", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+                    line(mut v, "t", "${q.t("widget_config_appwidget_resize")}: ${json_int(w.config, "height")} dp", .Body, q.theme.on_surface)
+                    q.button(mut v, "less", "−", .Tonal, .Widgets(.Grow { id: w.id.clone(), by: 0 - 24 }))
+                    q.button(mut v, "more", "+", .Tonal, .Widgets(.Grow { id: w.id.clone(), by: 24 }))
+                }
+                q.pref_row(mut v, "app", "settings_24px", q.t("widget_config_appwidget_configure"), "", .Widgets(.Reconfigure(w.id.clone())))
+            }
+            q.pref_row(mut v, "del", "delete_24px", q.t("widget_action_remove"), "", .Widgets(.Remove(w.id.clone())))
+        }
+    }
+}
+
+/// After every drawn frame: tells Java where hosted widgets are. They sit above everything Blood draws, so they
+/// hide under sheets and are cut off at the search bar.
+pub fn Quark.widgets_shown(mut q: Quark, w: ui.Scene<Msg>) {
+    while q.widgets.places.len() < q.widgets.all.len() { q.widgets.places.push(std.cell.Cell.new(0)) }
+    let b = std.bytes.Bytes.new()
+    let top = if q.prefs.flag("searchBarBottom") || q.bar_hidden() { 0.0 } else { q.edges.top + BAR_H + 12.0 - q.scaffold.bar_away }
+    b.push_u32_le(std.num.max(top, 0.0).to_u32())
+    if q.page != .Settings && !q.covered.get() {
+        for i in 0..std.num.min(q.widgets.all.len(), q.widgets.places.len()) {
+            let id = ui.Id { bits: q.widgets.places[i].get() }
+            if id.bits == 0 { continue }
+            if w.rect_of(id) is .Some(r) {
+                if r.y > q.height || r.y + r.h < 0.0 { continue }
+                b.push_u32_le(json_int(q.widgets.all[i].config, "widgetId").to_u32())
+                for n in [r.x, r.y, r.w, r.h] { b.push_u32_le((std.f32.round(n * 16.0).to_i64() & 0xFFFFFFFF).to_u32()) }
+            }
+        }
+    }
+    let now = std.bytes.Bytes.into_vec(b.clone())
+    if now == q.widgets.placed { return }
+    q.widgets.placed = now
+    q.call(PLACE, move b)
+}
+
+test "widgets are added, moved between their page's others, set and saved" {
+    let q = Quark {}
+    q.widgets_load()
+    assert q.widgets.all.len() == 3
+    let cmds = ui.Cmds.new<Msg>()
+    q.widgets_on(.Add { kind: "notes", page: 1 }, mut cmds)
+    q.widgets_on(.Move { id: "calendar", up: true }, mut cmds)
+    assert q.widgets.all[1].id == "calendar"
+    let name = "widgets:note:${q.widgets.all[3].id}"
+    q.type_in(name, "milk \"2\"")
+    q.widgets_edited(name)
+    q.widgets_on(.Toggle { id: "calendar", name: "allDayEvents" }, mut cmds)
+    let last = q.out.len() - 1
+    let r = Reader { data: std.bytes.Bytes.into_vec(q.out[last].data.clone()) }
+    let file = r.text()
+    q.files.insert(file, r.text())
+    q.widgets_load()
+    assert q.typed(name) == "milk \"2\""
+    assert !q.widgets.all[1].flag("allDayEvents", true)
+    assert q.widgets.all[3].page == 1
+}

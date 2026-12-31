@@ -3,3 +3,6 @@ menu_move_up=Move up
 menu_move_down=Move down
 menu_unhide=Show again
 gesture_unavailable=This gesture needs Android's accessibility access, which Quark leaves out so payment apps keep working
+action_done=Done
+widget_all_day_events=All-day events
+widget_show_forecast=Show forecast

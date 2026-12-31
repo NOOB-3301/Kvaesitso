@@ -1,17 +1,226 @@
-/// Color, shape, transparency and typography schemes.
+/// Color, shape and transparency schemes: the old app's built-in ones, and color schemes of the user's own.
 namespace quark
 
-pub struct Themes { stub: bool = false }
+/// A color scheme made by the user: the six colors everything else is derived from, as RRGGBB; "" follows the phone.
+pub struct Palette { pub id: str, pub name: str, pub seeds: Vec<str> }
+
+pub struct Themes { pub own: Vec<Palette> = [] }
 
 @derive(Eq)
-pub enum ThemesMsg { None }
+pub enum ThemesMsg { Colors(str), Shapes(str), Transparency(str), New, Edit(str), Seed { ix: u64, rgb: str }, Delete(str) }
 
-pub fn Quark.themes_on(mut q: Quark, move m: ThemesMsg, mut _cmds: ui.Cmds<Msg>) { let _ = m; q.themes.stub = true }
-pub fn Quark.themes_load(mut q: Quark) { q.themes.stub = false }
+pub const DEFAULT_ID: str = "00000000-0000-0000-0000-000000000000"
+const ID_1: str = "00000000-0000-0000-0000-000000000001"
+const ID_2: str = "00000000-0000-0000-0000-000000000002"
+const ID_3: str = "00000000-0000-0000-0000-000000000003"
+
+// The palette (primary, secondary, tertiary, error, neutral, neutral variant) and tone of every role, in the order
+// `themes_apply` sets them.
+const DEFAULT_LIGHT: str = "p40 p100 p90 p30 s40 s100 s90 s30 t40 t100 t90 t30 e40 e100 e90 e30 n98 n10 v30 n87 n98 n100 n96 n94 n92 n90 v50 v80 n20 n95 p80"
+const DEFAULT_DARK: str = "p80 p20 p30 p90 s80 s20 s30 s90 t80 t20 t30 t90 e80 e20 e30 e90 n6 n90 v80 n6 n18 n4 n10 n12 n17 n22 v60 v30 n90 n20 p40"
+const CONTRAST_LIGHT: str = "p20 p100 p30 p100 s20 s100 s30 s100 t20 t100 t30 t100 e20 e100 e30 e100 n98 n0 v0 n87 n98 n100 n96 n94 n92 n90 v20 v30 n20 n100 p80"
+const CONTRAST_DARK: str = "p95 p0 p80 p0 s95 s0 s80 s0 t95 t0 t80 t0 e95 e0 e80 e0 n6 n100 v100 n6 n18 n4 n10 n12 n17 n22 v95 v80 n90 n0 p20"
+const MONO_LIGHT: str = "n0 n100 n100 n0 n0 n100 n100 n0 n0 n100 n100 n0 e40 e100 e90 e30 n100 n0 n0 n100 n100 n100 n100 n100 n100 n100 n0 n0 n0 n100 n100"
+const MONO_DARK: str = "n100 n0 n0 n100 n100 n0 n0 n100 n100 n0 n0 n100 e80 e20 e30 e90 n0 n100 n100 n0 n0 n0 n0 n0 n0 n0 n100 n100 n100 n0 n0"
+
+pub fn Quark.themes_load(mut q: Quark) {
+    q.themes.own = []
+    if q.files.lookup("colors.json") is .Some(text) {
+        for e in json_elements(text) {
+            let seeds: Vec<str> = []
+            for s in json_elements(json_get(e, "seeds")) { seeds.push(json_text(s)) }
+            while seeds.len() < 6 { seeds.push("") }
+            q.themes.own.push(Palette { id: json_text(json_get(e, "id")), name: json_text(json_get(e, "name")), seeds })
+        }
+    }
+}
+
+fn Quark.themes_save(mut q: Quark) {
+    let out = "["
+    for i in 0..q.themes.own.len() {
+        let p = q.themes.own[i]
+        if i > 0 { out.push(",") }
+        out.push("{\"id\":${json_quote(p.id)},\"name\":${json_quote(p.name)},\"seeds\":[")
+        for k in 0..p.seeds.len() { if k > 0 { out.push(",") }; out.push(json_quote(p.seeds[k])) }
+        out.push("]}")
+    }
+    out.push("]")
+    q.save("colors.json", out)
+}
+
 /// Works out `q.theme` from the settings and the phone's palette.
-pub fn Quark.themes_apply(mut q: Quark) { q.theme.dark = q.system.dark }
-pub fn Quark.themes_edited(mut q: Quark, _name: str) { q.themes.stub = false }
+pub fn Quark.themes_apply(mut q: Quark) {
+    let mode = q.prefs.text("uiColorScheme")
+    let dark = mode == "Dark" || (mode != "Light" && q.system.dark)
+    let id = q.prefs.text("uiColorsId")
+    let table = if id == ID_1 { if dark { MONO_DARK } else { MONO_LIGHT } }
+        else if id == ID_2 { if dark { CONTRAST_DARK } else { CONTRAST_LIGHT } }
+        else if dark { DEFAULT_DARK } else { DEFAULT_LIGHT }
+    let seeds: Vec<str> = []
+    for p in q.themes.own { if p.id == id { seeds = p.seeds.clone() } }
+    let c: Vec<u32> = []
+    for word in table.split(" ") {
+        let tone = (std.num.parse_i64(word[1..].clone()) catch { _ => 0 }).to_f32()
+        let ix: u64 = match word.byte(0) { 'p' => 0, 's' => 1, 't' => 2, 'n' => 3, 'v' => 4, _ => 5 }
+        c.push(q.tone(if ix < seeds.len() { seeds[ix].clone() } else { "" }, ix, tone))
+    }
+    let t = Theme { dark }
+    t.primary = c[0]
+    t.on_primary = c[1]
+    t.primary_container = c[2]
+    t.on_primary_container = c[3]
+    t.secondary = c[4]
+    t.on_secondary = c[5]
+    t.secondary_container = c[6]
+    t.on_secondary_container = c[7]
+    t.tertiary = c[8]
+    t.on_tertiary = c[9]
+    t.tertiary_container = c[10]
+    t.on_tertiary_container = c[11]
+    t.error = c[12]
+    t.on_error = c[13]
+    t.error_container = c[14]
+    t.on_error_container = c[15]
+    t.surface = c[16]
+    t.on_surface = c[17]
+    t.on_surface_variant = c[18]
+    t.surface_dim = c[19]
+    t.surface_bright = c[20]
+    t.surface_container_lowest = c[21]
+    t.surface_container_low = c[22]
+    t.surface_container = c[23]
+    t.surface_container_high = c[24]
+    t.surface_container_highest = c[25]
+    t.outline = c[26]
+    t.outline_variant = c[27]
+    t.inverse_surface = c[28]
+    t.inverse_on_surface = c[29]
+    t.inverse_primary = c[30]
+    let shape = q.prefs.text("uiShapesId")
+    // shortcut: Blood draws no cut corners, so that scheme (ID_2) gets small round ones until it does.
+    let base: f32 = if shape == ID_1 { 24.0 } else if shape == ID_3 { 0.0 } else if shape == ID_2 { 4.0 } else { 12.0 }
+    t.shape_xs = base / 3.0
+    t.shape_s = base * 2.0 / 3.0
+    t.shape_m = base
+    t.shape_l = base * 4.0 / 3.0
+    t.shape_xl = base * 7.0 / 3.0
+    let clear = q.prefs.text("uiTransparenciesId") == ID_1
+    t.background_alpha = if clear { 0.40 } else { 0.85 }
+    t.card_alpha = if clear { 0.65 } else { 1.0 }
+    t.border_w = q.prefs.num("surfacesBorderWidth").to_f32()
+    q.theme = t
+}
+
+/// Colors of the baseline Material palette, for phones without one of their own.
+const BASELINE: [u32; 6] = [0x6750A4u32, 0x625B71u32, 0x7D5260u32, 0x605D62u32, 0x605D66u32, 0xB3261Eu32]
+
+/// One tone (0 black to 100 white) of a palette: from the seed if there is one, else from the phone's shades.
+fn Quark.tone(q: Quark, seed: str, ix: u64, tone: f32) -> u32 {
+    if parse_hex(seed) is .Some(rgb) { return tone_of(rgb, tone) }
+    if ix < 5 && q.system.palette.len() == 65 && !q.prefs.flag("uiCompatModeColors") {
+        // The tones of Android's thirteen shades.
+        let marks: [f32; 13] = [100.0, 99.0, 95.0, 90.0, 80.0, 70.0, 60.0, 50.0, 40.0, 30.0, 20.0, 10.0, 0.0]
+        for i in 0..12u64 {
+            if tone >= marks[i + 1] {
+                let part = std.num.clamp((marks[i] - tone) / (marks[i] - marks[i + 1]), 0.0, 1.0)
+                return mix(q.system.palette[ix * 13 + i] & 0xFFFFFFu32, q.system.palette[ix * 13 + i + 1] & 0xFFFFFFu32, part)
+            }
+        }
+    }
+    tone_of(BASELINE[ix], tone)
+}
+
+pub fn parse_hex(s: str) -> Option<u32> {
+    if s.len() != 6 { return .None }
+    let out: u32 = 0
+    for i in 0..6u64 {
+        let c = s.byte(i)
+        let d: u32 = if c >= '0' && c <= '9' { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else { return .None }
+        out = out << 4 | d
+    }
+    .Some(out)
+}
+
+/// `a` to `b` by `part` from 0 to 1.
+pub fn mix(a: u32, b: u32, part: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let (x, y) = ((a >> shift & 255).to_f32(), (b >> shift & 255).to_f32())
+        out = out | std.f32.round(x + (y - x) * part).to_u32() << shift
+    }
+    out
+}
+
+fn to_linear(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+fn from_linear(c: f32) -> f32 { if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 } }
+
+/// A color's hue at another lightness: darkened or brightened until a channel is full, then mixed with white.
+// shortcut: keeps the hue in linear RGB instead of Google's HCT, move to HCT if own schemes must match the old app exactly.
+pub fn tone_of(rgb: u32, tone: f32) -> u32 {
+    let want = if tone > 8.0 { std.f32.pow((tone + 16.0) / 116.0, 3.0) } else { tone / 903.3 }
+    let r = to_linear((rgb >> 16 & 255).to_f32() / 255.0)
+    let g = to_linear((rgb >> 8 & 255).to_f32() / 255.0)
+    let b = to_linear((rgb & 255).to_f32() / 255.0)
+    let light = std.num.max(0.2126 * r + 0.7152 * g + 0.0722 * b, 0.0001)
+    let most = std.num.max(std.num.max(r, std.num.max(g, b)), 0.0001)
+    let gain = std.num.min(want / light, 1.0 / most)
+    let have = light * gain
+    let white = if have < want && have < 0.9999 { (want - have) / (1.0 - have) } else { 0.0 }
+    let out: u32 = 0
+    for c in [r, g, b] {
+        let x = from_linear(std.num.clamp(c * gain * (1.0 - white) + white, 0.0, 1.0))
+        out = out << 8 | std.f32.round(x * 255.0).to_u32()
+    }
+    out
+}
+
+pub fn Quark.themes_on(mut q: Quark, move m: ThemesMsg, mut _cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Colors(id) => q.prefs.set_text("uiColorsId", id)
+        .Shapes(id) => q.prefs.set_text("uiShapesId", id)
+        .Transparency(id) => q.prefs.set_text("uiTransparenciesId", id)
+        .New => {
+            let id = "own-${q.system.now_ms}-${q.themes.own.len()}"
+            q.themes.own.push(Palette { id: id.clone(), name: q.t("new_theme_name"), seeds: ["", "", "", "", "", ""] })
+            q.prefs.set_text("uiColorsId", id)
+            q.themes_save()
+        }
+        .Edit(id) => q.prefs.set_text("uiColorsId", id)
+        .Seed { ix, rgb } => {
+            let id = q.prefs.text("uiColorsId")
+            for i in 0..q.themes.own.len() { if q.themes.own[i].id == id && ix < q.themes.own[i].seeds.len() { q.themes.own[i].seeds[ix] = rgb.clone() } }
+            q.themes_save()
+        }
+        .Delete(id) => {
+            let kept: Vec<Palette> = []
+            for p in q.themes.own { if p.id != id { kept.push(p.clone()) } }
+            q.themes.own = kept
+            if q.prefs.text("uiColorsId") == id { q.prefs.set_text("uiColorsId", DEFAULT_ID) }
+            q.themes_save()
+        }
+    }
+    q.save_prefs()
+    q.themes_apply()
+}
+
+pub fn Quark.themes_edited(mut _q: Quark, _name: str) {}
 /// Pop-ups, sheets and dialogs, drawn over everything else.
 pub fn Quark.themes_overlay(_q: Quark, mut _v: ui.View<Msg>) {}
 /// Closes this feature's topmost overlay or inner screen; false if there was none.
 pub fn Quark.themes_back(mut _q: Quark) -> bool { false }
+
+test "tones run from black to white and keep the hue" {
+    assert tone_of(0x6750A4u32, 0.0) == 0
+    assert tone_of(0x6750A4u32, 100.0) == 0xFFFFFFu32
+    let mid = tone_of(0x6750A4u32, 40.0)
+    assert (mid & 255) > (mid >> 16 & 255) && (mid >> 16 & 255) > (mid >> 8 & 255)
+    let q = Quark {}
+    q.system.dark = true
+    q.themes_apply()
+    assert q.theme.dark && (q.theme.surface & 255) < 40 && (q.theme.on_surface & 255) > 200
+    q.prefs.set_text("uiColorScheme", "Light")
+    q.themes_apply()
+    assert !q.theme.dark && (q.theme.surface & 255) > 230
+    assert parse_hex("ff12aB") is .Some(_)
+    assert parse_hex("ff12g0") is .None
+}
